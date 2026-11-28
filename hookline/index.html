@@ -395,6 +395,7 @@ function spikeHit(p) {
 
 function die(reason) {
 	if (G.scene !== "play") return;
+	G.deathWhy = reason || "mist";
 	dbg.death = { reason: reason || "?", x: Math.round(G.p.x), y: Math.round(G.p.y),
 		tide: Math.round(G.tideS), cam: Math.round(G.camY), h: G.height, zone: G.zone,
 		surging: G.surge.active > 0, vy: Math.round(G.p.vy) };
@@ -703,7 +704,15 @@ function drawHooks() {
 		}
 		ctx.restore();
 
-		/* rope fully reeled in: flash the hook so the player knows to let go */
+		/* rope fully reeled in: flash the hook and say it out loud */
+		if (G.rope.hook === h && G.rope.L < 130 && G.held) {
+			ctx.textAlign = "center";
+			ctx.globalAlpha = 0.55 + 0.35 * Math.abs(Math.sin(G.t * 8));
+			ctx.fillStyle = "#ffffff"; font(26, 800);
+			ctx.fillText("LET GO", h.x, sy - h.r - 56);
+			ctx.globalAlpha = 1;
+			ctx.textAlign = "left";
+		}
 		if (G.rope.hook === h && G.rope.L < 115 && G.held) {
 			var fa = 0.4 + 0.6 * Math.abs(Math.sin(G.t * 9));
 			ctx.strokeStyle = "rgba(255,255,255," + fa + ")";
@@ -999,7 +1008,7 @@ function drawMenu() {
 	ctx.fillText("one button · one rope · climb the dark", W / 2, H * 0.685);
 
 	ctx.fillStyle = PAL.rope; font(46, 800);
-	ctx.globalAlpha = 0.55 + 0.45 * Math.sin(performance.now() / 380);
+	ctx.globalAlpha = 0.72 + 0.28 * Math.abs(Math.sin(performance.now() / 380));
 	ctx.fillText("HOLD ANYWHERE", W / 2, H * 0.785);
 	ctx.globalAlpha = 1;
 
@@ -1017,7 +1026,12 @@ function drawOver() {
 	ctx.fillRect(0, 0, W, H);
 	ctx.textAlign = "center";
 	ctx.fillStyle = PAL.ink; font(38, 700);
-	ctx.fillText("YOU FELL", W / 2, H * 0.34);
+	var why = G.deathWhy === "spike" ? "SPIKED" : "THE TIDE GOT YOU";
+	ctx.fillText(why, W / 2, H * 0.335);
+	ctx.fillStyle = PAL.ink; font(27, 700);
+	ctx.globalAlpha = 0.85;
+	ctx.fillText(G.deathWhy === "spike" ? "Keep away from the wall spikes" : "Let go sooner — the tide follows you down", W / 2, H * 0.378);
+	ctx.globalAlpha = 1;
 	ctx.fillStyle = PAL.ink; font(140, 800);
 	ctx.fillText(String(G.height), W / 2, H * 0.47);
 	ctx.fillStyle = PAL.dim; font(28, 600);

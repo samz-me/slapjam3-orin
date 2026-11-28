@@ -202,7 +202,7 @@ function genAhead() {
 		var roll = Math.random();
 		var openHalf = 305 + rnd(0, 45) - Math.min(70, zone * 7);
 		var narrowHalf = 172 + rnd(0, 45) - Math.min(46, zone * 6);
-		var gateHalf = 86 + rnd(0, 10) - Math.min(18, zone * 3);
+		var gateHalf = 94 + rnd(0, 8) - Math.min(14, zone * 2);
 
 		G.gateLock -= 240;
 
@@ -232,7 +232,7 @@ function genAhead() {
 
 		/* air vents sit in open water */
 		if (-G.genY >= G.nextVent) {
-			G.vents.push({ y: G.genY + 120, x: W / 2, used: false });
+			G.vents.push({ y: G.genY + 120, x: W / 2, used: false, free: G.vents.length === 0 });
 			G.nextVent = -G.genY + CFG.ventGapBase + Math.min(520, zone * 45) + rnd(0, 120);
 		}
 	}
@@ -260,7 +260,7 @@ function halfAt(y) {
 function spikeDepthAt(y) {
 	for (var i = 0; i < G.zones.length; i++) {
 		var z = G.zones[i];
-		if (y <= z.yTop && y >= z.yBot) return z.depth;
+		if (y >= z.yTop && y <= z.yBot) return z.depth;
 	}
 	return 0;
 }
@@ -358,14 +358,16 @@ function updatePlay(dt) {
 
 	/* spikes are the only thing that kills outright: too fat for the gap */
 	var sd = spikeDepthAt(p.y);
-	if (sd > 0 && r > halfAt(p.y) - sd) { die("spikes"); return; }
+	/* hitbox is 10 % kinder than the painted body: a full swell still dies,
+	   a half-deflated fish survives the tightest gate */
+	if (sd > 0 && r * 0.90 > halfAt(p.y) - sd) { die("spikes"); return; }
 
 	/* vents: breathe only when you are small */
 	for (var i = 0; i < G.vents.length; i++) {
 		var v = G.vents[i];
 		if (v.used) continue;
 		if (Math.abs(p.y - v.y) < 70) {
-			var freeVent = (i === 0);
+			var freeVent = !!v.free;
 			if (p.size <= CFG.squeezeRefill || freeVent) {
 				p.air = CFG.airMax; v.used = true; p.gasp = 0;
 				Snd.vent();
@@ -383,6 +385,20 @@ function updatePlay(dt) {
 			}
 		}
 	}
+
+	/* tightest spiked gap ahead (or the one we are inside): drives the red flag */
+	var gp = 1e9;
+	for (var zi = 0; zi < G.zones.length; zi++) {
+		var zz0 = G.zones[zi];
+		var near = (p.y <= zz0.yBot && p.y >= zz0.yTop) || (zz0.yBot < p.y && p.y - zz0.yBot < 600);
+		if (!near) continue;
+		for (var yy0 = zz0.yTop; yy0 <= zz0.yBot; yy0 += 24) {
+			var pw0 = halfAt(yy0) - zz0.depth;
+			if (pw0 < gp) gp = pw0;
+		}
+	}
+	G.gatePass = gp;
+	G.tooBig = gp < 900 && bodyR(p.size) > gp * 0.72;   /* warned a full second before it is lethal */
 
 	/* height, zones, camera */
 	G.height = Math.max(G.height, Math.floor(-p.y / CFG.meterPx));
@@ -689,6 +705,17 @@ function drawFish() {
 	ctx.ellipse(0, ry * 0.22, rx * 0.62, ry * 0.6, 0, 0, 6.283);
 	ctx.fill();
 
+	/* too big for the gap it is entering: the body itself flags it */
+	if (G.tooBig) {
+		var ta = 0.6 + 0.4 * Math.abs(Math.sin(G.t * 10));
+		ctx.globalAlpha = 0.35 + 0.3 * ta;
+		ctx.drawImage(SPR.glow.spike, -rx * 1.9, -ry * 1.9, rx * 3.8, ry * 3.8);
+		ctx.globalAlpha = 1;
+		ctx.strokeStyle = "rgba(255,70,100," + ta + ")";
+		ctx.lineWidth = 7;
+		ctx.beginPath(); ctx.arc(0, 0, Math.max(rx, ry) + 14, 0, 6.283); ctx.stroke();
+	}
+
 	/* eyes: squint while swollen (it costs effort) */
 	var eyeY = -ry * 0.18, eyeX = rx * 0.34;
 	var squint = 1 - p.size * 0.45;
@@ -802,9 +829,29 @@ function drawHUD() {
 
 	drawAirGauge();
 
-	if (G.hintT > 0) {
+	var ventAhead = 1e9;
+	for (var vi = 0; vi < G.vents.length; vi++) {
+		var vv = G.vents[vi];
+		if (!vv.used && vv.y < G.p.y) ventAhead = Math.min(ventAhead, G.p.y - vv.y);
+	}
+	if (G.tooBig) {
+		/* death is imminent: this beats every other line */
 		ctx.textAlign = "center";
-		ctx.globalAlpha = 0.65 + 0.35 * Math.sin(G.t * 7);
+		ctx.globalAlpha = 0.65 + 0.35 * Math.abs(Math.sin(G.t * 10));
+		ctx.fillStyle = PAL.bad; font(36, 800);
+		ctx.fillText("SHRINK ▸ narrow gap", W / 2, H - 92);
+		ctx.globalAlpha = 1;
+		ctx.textAlign = "left";
+	} else if (ventAhead < 700 && G.p.size > 0.5) {
+		ctx.textAlign = "center";
+		ctx.globalAlpha = 0.6 + 0.3 * Math.abs(Math.sin(G.t * 6));
+		ctx.fillStyle = PAL.vent; font(30, 800);
+		ctx.fillText("RELEASE ▸ vent ahead", W / 2, H - 92);
+		ctx.globalAlpha = 1;
+		ctx.textAlign = "left";
+	} else if (G.hintT > 0) {
+		ctx.textAlign = "center";
+		ctx.globalAlpha = 0.65 + 0.35 * Math.abs(Math.sin(G.t * 7));
 		ctx.fillStyle = PAL.bad; font(30, 800);
 		ctx.fillText("SHRINK AT A VENT TO BREATHE", W / 2, H - 92);
 		ctx.globalAlpha = 1;
@@ -862,7 +909,7 @@ function drawMenu() {
 	ctx.fillText("one button · one breath · rise", W / 2, H * 0.605);
 
 	ctx.fillStyle = PAL.ink; font(44, 800);
-	ctx.globalAlpha = 0.6 + 0.4 * Math.sin(performance.now() / 380);
+	ctx.globalAlpha = 0.72 + 0.28 * Math.abs(Math.sin(performance.now() / 380));
 	ctx.fillText("HOLD ANYWHERE", W / 2, H * 0.72);
 	ctx.globalAlpha = 1;
 
