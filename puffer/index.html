@@ -1,0 +1,1037 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#0a3550">
+<title>PUFFER — one button, one breath</title>
+<style>
+	html,body{margin:0;padding:0;overflow:hidden;height:100%;
+		background:linear-gradient(#9df3e4,#2b8ca8 45%,#062a42);
+		-webkit-tap-highlight-color:transparent;user-select:none;-webkit-user-select:none;
+		font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+	#c{display:block;position:fixed;inset:0;touch-action:none}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+"use strict";
+/* =====================================================================
+   PUFFER — Slapjam #3 "One Button"
+   One input: hold to swell, release to shrink. y axis points DOWN,
+   so climbing is negative y.  720x1280 portrait, canvas 2D only.
+   ===================================================================== */
+
+var W = 720, H = 1280;
+
+var cv = document.getElementById("c");
+var ctx = cv.getContext("2d");
+var view = { scale: 1, ox: 0, oy: 0, dpr: 1 };
+
+var PAL = {
+	skyTop: "#9df3e4", skyMid: "#2b8ca8", skyBot: "#062a42",
+	rock: "#c17a52", rockDark: "#7c452c", rim: "#f6c496", rimSoft: "rgba(246,196,150,0.35)",
+	spike: "#ff5f7a", spikeHot: "#fff0f4",
+	fish: "#ffd76a", fishRim: "#fff6cf", fishDark: "#c98b26",
+	ink: "#f4ffff", dim: "#9fd6df", faint: "#4b8fa0",
+	vent: "#bdf7ff", air: "#7ef0d8", bad: "#ff5f7a"
+};
+
+var dbg = window.__dbg = {
+	scene: "menu", score: 0, best: 0, frames: 0, fps: 0,
+	downs: 0, ups: 0, world: { x: -1, y: -1 }, errors: [], audio: "idle", muted: false,
+	held: false, player: { y: 0, vy: 0, size: 0, air: 100 }, height: 0
+};
+window.addEventListener("error", function (e) { dbg.errors.push(String(e.message)); });
+
+/* ---------------- fit / input mapping ---------------- */
+function resize() {
+	var cw = window.innerWidth, ch = window.innerHeight;
+	var dpr = Math.min(window.devicePixelRatio || 1, 2);
+	cv.width = Math.round(cw * dpr);
+	cv.height = Math.round(ch * dpr);
+	cv.style.width = cw + "px";
+	cv.style.height = ch + "px";
+	view.dpr = dpr;
+	view.scale = Math.min(cw / W, ch / H);
+	view.ox = (cw - W * view.scale) / 2;
+	view.oy = (ch - H * view.scale) / 2;
+}
+window.addEventListener("resize", resize);
+window.addEventListener("orientationchange", function () { setTimeout(resize, 60); });
+
+function toWorld(clientX, clientY) {
+	return { x: (clientX - view.ox) / view.scale, y: (clientY - view.oy) / view.scale };
+}
+
+/* ---------------- audio: tiny synth, no assets ---------------- */
+var Snd = {
+	ctx: null, muted: false, master: null,
+	init: function () {
+		if (this.ctx) return;
+		var AC = window.AudioContext || window.webkitAudioContext;
+		if (!AC) { dbg.audio = "unsupported"; return; }
+		this.ctx = new AC();
+		this.master = this.ctx.createGain();
+		this.master.gain.value = this.muted ? 0 : 0.4;
+		this.master.connect(this.ctx.destination);
+		dbg.audio = "ready";
+	},
+	resume: function () { if (this.ctx && this.ctx.state === "suspended") this.ctx.resume(); },
+	toggle: function () {
+		this.muted = !this.muted; dbg.muted = this.muted;
+		if (this.master) this.master.gain.value = this.muted ? 0 : 0.4;
+	},
+	blip: function (freq, dur, type, vol, slideTo) {
+		if (!this.ctx || this.muted) return;
+		var t = this.ctx.currentTime;
+		var o = this.ctx.createOscillator(), g = this.ctx.createGain();
+		o.type = type || "sine";
+		o.frequency.setValueAtTime(freq, t);
+		if (slideTo) o.frequency.exponentialRampToValueAtTime(Math.max(30, slideTo), t + dur);
+		g.gain.setValueAtTime(0, t);
+		g.gain.linearRampToValueAtTime(vol == null ? 0.2 : vol, t + 0.01);
+		g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+		o.connect(g); g.connect(this.master);
+		o.start(t); o.stop(t + dur + 0.02);
+	},
+	swell: function () { this.blip(240, 0.12, "sine", 0.13, 460); },
+	squash: function () { this.blip(420, 0.10, "sine", 0.09, 200); },
+	vent: function () { this.blip(520, 0.18, "triangle", 0.16, 980); },
+	gasp: function () { this.blip(180, 0.25, "sawtooth", 0.12, 90); },
+	pop: function () { this.blip(300, 0.30, "square", 0.22, 60); },
+	dead: function () { this.blip(160, 0.7, "sine", 0.26, 50); },
+	ui: function () { this.blip(500, 0.07, "triangle", 0.12, 760); }
+};
+
+/* ---------------- fx ---------------- */
+var fx = {
+	parts: [], pops: [], shake: 0, flash: 0,
+	burst: function (x, y, n, color, spd, up) {
+		for (var i = 0; i < n; i++) {
+			var a = Math.random() * Math.PI * 2, s = (spd || 200) * (0.35 + Math.random());
+			this.parts.push({ x: x, y: y, vx: Math.cos(a) * s, vy: Math.sin(a) * s - (up || 0),
+				life: 0.4 + Math.random() * 0.6, t: 0, r: 3 + Math.random() * 7, c: color, grav: -180 });
+		}
+	},
+	ring: function (x, y, color, r0, r1) {
+		this.pops.push({ kind: "ring", x: x, y: y, t: 0, life: 0.55, c: color, r0: r0, r1: r1 || r0 * 3 });
+	},
+	text: function (x, y, txt, color, size) {
+		this.pops.push({ kind: "text", x: x, y: y, t: 0, life: 1.1, c: color, txt: txt, size: size || 34 });
+	},
+	shakeIt: function (v) { this.shake = Math.max(this.shake, v); },
+	update: function (dt) {
+		var i;
+		for (i = this.parts.length - 1; i >= 0; i--) {
+			var p = this.parts[i];
+			p.t += dt;
+			if (p.t >= p.life) { this.parts.splice(i, 1); continue; }
+			p.vy += (p.grav || 0) * dt;
+			p.x += p.vx * dt; p.y += p.vy * dt;
+			p.vx *= 0.95; p.vy *= 0.95;
+		}
+		for (i = this.pops.length - 1; i >= 0; i--) {
+			var q = this.pops[i];
+			q.t += dt;
+			if (q.kind === "text") q.y -= 42 * dt;
+			if (q.t >= q.life) this.pops.splice(i, 1);
+		}
+		this.shake *= Math.pow(0.0016, dt);
+		if (this.shake < 0.4) this.shake = 0;
+		if (this.flash > 0) this.flash -= dt * 2.2;
+	},
+	clear: function () { this.parts.length = 0; this.pops.length = 0; this.shake = 0; this.flash = 0; }
+};
+
+/* ---------------- config ---------------- */
+var CFG = {
+	rMin: 20, rMax: 70,          /* body radius: deflated .. fully swollen */
+	sizeUp: 1.7, sizeDown: 2.5, /* how fast the body inflates / deflates */
+	riseMin: 70, riseMax: 560,  /* climb speed of the current at each size */
+	squashRise: 55,             /* climb speed while squeezed through a tight gap */
+	airMax: 100,
+	airBase: 8, airPerSize: 30,
+	gaspTime: 6.0,
+	ventGapBase: 620, ventGapGrow: 0.30,
+	squeezeRefill: 0.45,
+	nodeGap: 230,
+	camAnchor: 0.60,
+	meterPx: 20
+};
+
+/* ---------------- state ---------------- */
+var G = {
+	scene: "menu", held: false, t: 0, camY: 0,
+	p: { y: 0, vy: 0, size: 0, air: CFG.airMax, gasp: 0, bob: 0 },
+	nodes: [], zones: [], vents: [],
+	genY: 0, gateLock: 0, nextVent: -700,
+	height: 0, zone: 1, banner: 0,	hint: 1, hintT: 0, over: 0, newBest: false, deathWhy: ""
+};
+dbg.G = G;
+
+/* ---------------- helpers ---------------- */
+function clamp(v, a, b) { return v < a ? a : (v > b ? b : v); }
+function rnd(a, b) { return a + Math.random() * (b - a); }
+function nz(i, s) { var v = Math.sin(i * 127.1 + s * 311.7) * 43758.5453; return v - Math.floor(v); }
+function lerp(a, b, k) { return a + (b - a) * k; }
+
+function loadBest() { try { var v = parseInt(localStorage.getItem("puffer.best") || "0", 10) || 0; dbg.best = v; } catch (e) { dbg.best = 0; } }
+function saveBest(v) { try { localStorage.setItem("puffer.best", String(v)); } catch (e) { } }
+
+/* ---------------- world generation ---------------- */
+function pushNode(half, spike) {
+	var prevY = G.nodes.length ? G.nodes[G.nodes.length - 1].y : G.genY + 200;
+	G.nodes.push({ y: G.genY, half: half, spike: spike || false });
+	if (spike) {
+		G.zones.push({
+			yBot: Math.max(G.genY, prevY),
+			yTop: Math.min(G.genY, prevY),
+			depth: spike
+		});
+	}
+}
+
+function genAhead() {
+	var guard = 0;
+	while (G.genY > G.camY - 1900 && guard++ < 60) {
+		var meters = Math.floor(-G.genY / CFG.meterPx);
+		var zone = 1 + Math.floor(meters / 50);
+		var roll = Math.random();
+		var openHalf = 305 + rnd(0, 45) - Math.min(70, zone * 7);
+		var narrowHalf = 172 + rnd(0, 45) - Math.min(46, zone * 6);
+		var gateHalf = 86 + rnd(0, 10) - Math.min(18, zone * 3);
+
+		G.gateLock -= 240;
+
+		if (G.gateLock <= 0 && roll < 0.30 + Math.min(0.22, zone * 0.04)) {
+			/* gate: a spiky chokepoint, must be small to pass */
+			G.genY -= rnd(200, 280);
+			pushNode(narrowHalf, 0);
+			G.genY -= rnd(90, 140);
+			pushNode(gateHalf, 31);
+			G.genY -= rnd(150, 210);
+			pushNode(gateHalf, 31);
+			G.genY -= rnd(90, 140);
+			pushNode(narrowHalf, 0);
+			G.genY -= rnd(240, 330);
+			pushNode(openHalf, 0);
+			G.gateLock = Math.max(520, 950 - zone * 55) + rnd(0, 300);
+		} else if (roll < 0.62) {
+			/* narrow squeeze: no spikes, just slow */
+			G.genY -= rnd(240, 340);
+			pushNode(narrowHalf, 0);
+			G.genY -= rnd(200, 320);
+			pushNode(openHalf, 0);
+		} else {
+			G.genY -= rnd(300, 460);
+			pushNode(openHalf + rnd(-30, 30), 0);
+		}
+
+		/* air vents sit in open water */
+		if (-G.genY >= G.nextVent) {
+			G.vents.push({ y: G.genY + 120, x: W / 2, used: false });
+			G.nextVent = -G.genY + CFG.ventGapBase + Math.min(520, zone * 45) + rnd(0, 120);
+		}
+	}
+}
+
+/* wall shape at a given world y (half width) */
+function halfAt(y) {
+	var n = G.nodes;
+	if (!n.length) return 320;
+	if (y >= n[0].y) return n[0].half;
+	for (var i = 1; i < n.length; i++) {
+		if (y >= n[i].y) {
+			var a = n[i - 1], b = n[i];
+			var span = (a.y - b.y) || 1;
+			var k = (a.y - y) / span;
+			k = clamp(k, 0, 1);
+			/* smoothstep so chokepoints read as rounded rock, not hard steps */
+			var ks = k * k * (3 - 2 * k);
+			return lerp(a.half, b.half, ks);
+		}
+	}
+	return n[n.length - 1].half;
+}
+
+function spikeDepthAt(y) {
+	for (var i = 0; i < G.zones.length; i++) {
+		var z = G.zones[i];
+		if (y <= z.yTop && y >= z.yBot) return z.depth;
+	}
+	return 0;
+}
+
+function bodyR(size) { return CFG.rMin + (CFG.rMax - CFG.rMin) * size; }
+
+/* ---------------- run control ---------------- */
+function startRun() {
+	G.scene = "play"; G.held = true; G.t = 0;
+	G.p = { y: 0, vy: 0, size: 0, air: CFG.airMax, gasp: 0, bob: 0 };
+	G.nodes.length = 0; G.zones.length = 0; G.vents.length = 0;
+	G.genY = 0; G.gateLock = 0; G.nextVent = 460;
+	G.camY = -H * CFG.camAnchor;
+	G.height = 0; G.zone = 1; G.banner = 0;
+	G.hint = 1; G.hintT = 0; G.over = 0; G.newBest = false; G.deathWhy = "";
+	dbg.score = 0;
+	fx.clear();
+	G.nodes.push({ y: 420, half: 320, spike: false });
+	G.nodes.push({ y: 120, half: 320, spike: false });
+	G.nodes.push({ y: -220, half: 310, spike: false });
+	G.nodes.push({ y: -560, half: 320, spike: false });
+	G.genY = -560;
+	G.gateLock = 1100;
+	genAhead();
+}
+
+/* ---------------- death ---------------- */
+function die(why) {
+	if (G.scene !== "play") return;
+	G.scene = "over"; G.over = 0; G.held = false; G.deathWhy = why;
+	dbg.death = { why: why, y: Math.round(G.p.y), h: G.height, size: Math.round(G.p.size * 100) / 100, air: Math.round(G.p.air) };
+	if (G.height > dbg.best) { dbg.best = G.height; saveBest(dbg.best); G.newBest = true; }
+	if (why === "spikes") {
+		Snd.pop(); fx.shakeIt(26); fx.flash = 0.55;
+		fx.burst(W / 2, G.p.y, 26, PAL.spike, 420, 120);
+	} else {
+		Snd.dead(); fx.shakeIt(10);
+		fx.burst(W / 2, G.p.y, 18, PAL.skyBot, 200, 60);
+	}
+	dbg.scene = "over";
+}
+
+/* ---------------- press / release ---------------- */
+function press() {
+	Snd.init(); Snd.resume();
+	dbg.downs++;
+	if (G.scene === "menu") { Snd.ui(); startRun(); return; }
+	if (G.scene === "over") { Snd.ui(); if (G.over < 0.5) return; startRun(); return; }
+	if (G.scene !== "play") return;
+	if (!G.held) Snd.swell();
+	G.held = true;
+}
+function release() {
+	dbg.ups++;
+	if (G.scene === "over" && G.over > 0.4) { startRun(); return; }
+	G.held = false;
+}
+
+/* ---------------- update ---------------- */
+function updatePlay(dt) {
+	G.t += dt;
+	var p = G.p;
+
+	/* body size follows the button */
+	var target = G.held ? 1 : 0;
+	if (G.held) p.size = Math.min(1, p.size + CFG.sizeUp * dt);
+	else p.size = Math.max(0, p.size - CFG.sizeDown * dt);
+
+	/* air: swelling burns it, staying small is cheap */
+	if (p.gasp > 0) {
+		p.gasp -= dt;
+		p.air = 0;
+		p.size = Math.max(0, p.size - CFG.sizeDown * 2 * dt);
+		if (p.gasp <= 0) { die("blackout"); return; }
+	} else {
+		var heat = Math.min(1, G.height / 700);
+		p.air -= (CFG.airBase + 8 * heat + (CFG.airPerSize + 12 * heat) * p.size) * dt;
+		if (p.air <= 0) {
+			p.air = 0; p.gasp = CFG.gaspTime;
+			Snd.gasp(); fx.text(W / 2, p.y - 120, "OUT OF AIR", PAL.bad, 38);
+			fx.shakeIt(8);
+		}
+	}
+
+	/* climb: the current lifts you, swelling lifts you fast */
+	var half = halfAt(p.y);
+	var r = bodyR(p.size);
+	var squeezed = r > half && spikeDepthAt(p.y) === 0;
+	var rise = CFG.riseMin + (CFG.riseMax - CFG.riseMin) * p.size;
+	if (squeezed) rise = Math.min(rise, CFG.squashRise);
+	if (p.gasp > 0) rise = 30;                      /* no swell left: barely drifting up */
+	var targetVy = -rise;
+	p.vy += (targetVy - p.vy) * Math.min(1, dt * 6);
+	p.y += p.vy * dt;
+
+	/* spikes are the only thing that kills outright: too fat for the gap */
+	var sd = spikeDepthAt(p.y);
+	if (sd > 0 && r > halfAt(p.y) - sd) { die("spikes"); return; }
+
+	/* vents: breathe only when you are small */
+	for (var i = 0; i < G.vents.length; i++) {
+		var v = G.vents[i];
+		if (v.used) continue;
+		if (Math.abs(p.y - v.y) < 70) {
+			var freeVent = (i === 0);
+			if (p.size <= CFG.squeezeRefill || freeVent) {
+				p.air = CFG.airMax; v.used = true; p.gasp = 0;
+				Snd.vent();
+				fx.ring(v.x, v.y, PAL.vent, 30, 190);
+				fx.burst(v.x, v.y, 12, PAL.vent, 240, 90);
+				fx.text(v.x, v.y - 90, "AIR", PAL.air, 34);
+			} else {
+				/* too fat to drink: the vent stays open, you just wasted the pass */
+				if (!v.missed) {
+					v.missed = true;
+					Snd.squash();
+					fx.text(v.x, v.y - 90, "SHRINK TO DRINK", PAL.bad, 28);
+					G.hint = 2; G.hintT = 6;
+				}
+			}
+		}
+	}
+
+	/* height, zones, camera */
+	G.height = Math.max(G.height, Math.floor(-p.y / CFG.meterPx));
+	dbg.score = G.height;
+	var z = 1 + Math.floor(G.height / 50);
+	if (z > G.zone) {
+		G.zone = z;
+		G.banner = 2.2;
+		var names = ["", "SUNLIT WATER", "THE NARROWS", "COLD CURRENT", "NO LIGHT LEFT", "DEEPER STILL"];
+		fx.text(W / 2, p.y - 220, "ZONE " + ["","I","II","III","IV","V"][Math.min(5, z)] + " · " + (names[Math.min(5, z)] || "DEEP"), PAL.ink, 30);
+	}
+	if (G.banner > 0) G.banner -= dt;
+
+	var camTarget = p.y - H * CFG.camAnchor;
+	if (camTarget < G.camY) G.camY += (camTarget - G.camY) * Math.min(1, dt * 6);
+	genAhead();
+
+	/* cull far behind, always keeping one node below the view for the wall shape */
+	var cut = 0;
+	while (cut < G.nodes.length - 2 && G.nodes[cut + 1].y > G.camY + H + 500) cut++;
+	if (cut > 0) {
+		G.nodes.splice(0, cut);
+		G.zones = G.zones.filter(function (zz) { return zz.yBot < G.camY + H + 700; });
+		G.vents = G.vents.filter(function (vv) { return vv.y < G.camY + H + 700; });
+	}
+
+	if (G.height > 4 && G.hint === 1) G.hint = 0;
+	if (G.hintT > 0) G.hintT -= dt;
+	p.bob += dt * (2 + p.size * 3);
+}
+
+/* ---------------- sprites ---------------- */
+var SPR = { glow: {}, dot: null, vig: null, bg: null };
+function mkCanvas(w, h) { var c = document.createElement("canvas"); c.width = w; c.height = h; return c; }
+function mkGlow(hex, size) {
+	var c = mkCanvas(size * 2, size * 2), g = c.getContext("2d");
+	var gr = g.createRadialGradient(size, size, 1, size, size, size);
+	gr.addColorStop(0, hexA(hex, 0.9));
+	gr.addColorStop(0.3, hexA(hex, 0.38));
+	gr.addColorStop(1, hexA(hex, 0));
+	g.fillStyle = gr; g.fillRect(0, 0, size * 2, size * 2);
+	return c;
+}
+function initSprites() {
+	SPR.glow.vent = mkGlow(PAL.vent, 90);
+	SPR.glow.fish = mkGlow(PAL.fish, 90);
+	SPR.glow.spike = mkGlow(PAL.spike, 90);
+	SPR.glow.air = mkGlow(PAL.air, 70);
+	var d = mkCanvas(12, 12), dg = d.getContext("2d");
+	var dgr = dg.createRadialGradient(6, 6, 0, 6, 6, 6);
+	dgr.addColorStop(0, "rgba(235,255,255,0.95)"); dgr.addColorStop(1, "rgba(235,255,255,0)");
+	dg.fillStyle = dgr; dg.fillRect(0, 0, 12, 12); SPR.dot = d;
+	/* baked water gradient */
+	var bg = mkCanvas(W, H), bgc = bg.getContext("2d");
+	var bgr = bgc.createLinearGradient(0, 0, 0, H);
+	bgr.addColorStop(0, PAL.skyTop); bgr.addColorStop(0.45, PAL.skyMid); bgr.addColorStop(1, PAL.skyBot);
+	bgc.fillStyle = bgr; bgc.fillRect(0, 0, W, H);
+	SPR.bg = bg;
+
+	/* baked god rays, swayed at draw time */
+	var rays = mkCanvas(W + 80, H), rc = rays.getContext("2d");
+	for (var r = 0; r < 5; r++) {
+		var bx = 60 + r * 140, wid = 46 + nz(r, 3) * 60;
+		var gr2 = rc.createLinearGradient(bx, 0, bx + 60, H * 0.9);
+		gr2.addColorStop(0, "rgba(220,255,250,0.16)");
+		gr2.addColorStop(1, "rgba(190,255,245,0)");
+		rc.fillStyle = gr2;
+		rc.beginPath();
+		rc.moveTo(bx, -20); rc.lineTo(bx + wid, -20);
+		rc.lineTo(bx + wid + 150, H); rc.lineTo(bx + 60, H);
+		rc.closePath(); rc.fill();
+	}
+	SPR.rays = rays;
+
+	var v = mkCanvas(W, H), vg = v.getContext("2d");
+	var rg = vg.createRadialGradient(W / 2, H * 0.35, H * 0.32, W / 2, H * 0.5, H * 0.95);
+	rg.addColorStop(0, "rgba(0,0,0,0)"); rg.addColorStop(1, "rgba(1,14,26,0.55)");
+	vg.fillStyle = rg; vg.fillRect(0, 0, W, H); SPR.vig = v;
+}
+function hexA(hex, a) {
+	var n = parseInt(hex.slice(1), 16);
+	return "rgba(" + ((n >> 16) & 255) + "," + ((n >> 8) & 255) + "," + (n & 255) + "," + a + ")";
+}
+function font(size, weight) { ctx.font = (weight || 700) + " " + size + 'px system-ui,-apple-system,"Segoe UI",Roboto,sans-serif'; }
+
+/* ---------------- draw: water ---------------- */
+function drawWater() {
+	ctx.drawImage(SPR.bg, 0, 0);
+
+	/* sun glow at the surface */
+	ctx.globalAlpha = 0.28;
+	ctx.drawImage(SPR.glow.vent, W / 2 - 460, -400, 920, 920);
+	ctx.globalAlpha = 1;
+
+	/* god rays */
+	ctx.drawImage(SPR.rays, -40 + Math.sin(G.t * 0.25) * 10, 0);
+
+	/* bubbles drifting up, parallax on the camera */
+	for (var b = 0; b < 34; b++) {
+		var s = nz(b, 11);
+		var speed = 30 + nz(b, 17) * 70;
+		var by = ((nz(b, 23) * 1600 - G.t * speed + G.camY * 0.35) % (H + 120));
+		if (by < -60) by += H + 120;
+		var bx2 = s * W + Math.sin(G.t * 1.3 + b) * 12;
+		var r = 2 + nz(b, 29) * 5;
+		ctx.globalAlpha = 0.18 + 0.3 * nz(b, 31);
+		ctx.drawImage(SPR.dot, bx2 - r, by - r, r * 2, r * 2);
+	}
+	ctx.globalAlpha = 1;
+}
+
+/* ---------------- draw: cave walls ---------------- */
+function wallPoints(side) {
+	/* side -1 left, +1 right; subdivide nodes for a rocky edge */
+	var pts = [];
+	var top = G.camY - 200, bot = G.camY + H + 200;
+	var step = 60;
+	for (var y = top; y <= bot; y += step) {
+		var half = halfAt(y);
+		var jag = (nz(Math.floor(y / 60), side > 0 ? 7 : 3) - 0.5) * 14;
+		var x = W / 2 + side * (half + jag);
+		pts.push({ x: x, y: y });
+	}
+	return pts;
+}
+
+function drawCave() {
+	var i, s, pts, k;
+	for (s = -1; s <= 1; s += 2) {
+		pts = wallPoints(s);
+		/* rock body */
+		ctx.beginPath();
+		ctx.moveTo(s < 0 ? -20 : W + 20, G.camY - 260);
+		for (i = 0; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y - G.camY);
+		ctx.lineTo(s < 0 ? -20 : W + 20, H + 260);
+		ctx.closePath();
+		var g = ctx.createLinearGradient(W / 2 + s * 250, 0, W / 2 + s * 430, 0);
+		g.addColorStop(0, PAL.rock);
+		g.addColorStop(1, PAL.rockDark);
+		ctx.fillStyle = g;
+		ctx.fill();
+
+		/* strata bands follow the wall edge: cheap but convincing rock */
+		for (k = 1; k <= 2; k++) {
+			ctx.beginPath();
+			for (i = 0; i < pts.length; i++) {
+				var xx = pts[i].x + s * k * 40;
+				if (i === 0) ctx.moveTo(xx, pts[i].y - G.camY + 14); else ctx.lineTo(xx, pts[i].y - G.camY + 14);
+			}
+			ctx.strokeStyle = k % 2 ? "rgba(70,36,22,0.28)" : "rgba(255,214,170,0.10)";
+			ctx.lineWidth = k % 2 ? 10 : 5;
+			ctx.stroke();
+		}
+
+		/* barnacles / coral nubs along the rim */
+		for (i = 0; i < pts.length; i += 2) {
+			var hy = pts[i].y - G.camY;
+			var seed = Math.floor(pts[i].y / 120);
+			var hv = nz(seed, s > 0 ? 41 : 43);
+			if (hv > 0.62) {
+				var rr = 4 + hv * 7;
+				ctx.globalAlpha = hv > 0.85 ? 0.75 : 0.45;
+				ctx.drawImage(SPR.dot, pts[i].x + s * rr - rr, hy - rr, rr * 2, rr * 2);
+			}
+		}
+		ctx.globalAlpha = 1;
+
+		/* inner shadow + wet rim */
+		ctx.strokeStyle = "rgba(20,26,32,0.35)";
+		ctx.lineWidth = 16;
+		ctx.beginPath();
+		for (i = 0; i < pts.length; i++) {
+			if (i === 0) ctx.moveTo(pts[i].x + s * 8, pts[i].y - G.camY); else ctx.lineTo(pts[i].x + s * 8, pts[i].y - G.camY);
+		}
+		ctx.stroke();
+		ctx.strokeStyle = PAL.rim;
+		ctx.lineWidth = 4;
+		ctx.beginPath();
+		for (i = 0; i < pts.length; i++) {
+			if (i === 0) ctx.moveTo(pts[i].x, pts[i].y - G.camY); else ctx.lineTo(pts[i].x, pts[i].y - G.camY);
+		}
+		ctx.stroke();
+	}
+}
+
+/* ---------------- draw: spikes ---------------- */
+function drawSpikes() {
+	for (var i = 0; i < G.zones.length; i++) {
+		var z = G.zones[i];
+		var yTop = z.yTop - G.camY, yBot = z.yBot - G.camY;
+		if (yBot < -200 || yTop > H + 200) continue;
+		for (var s = -1; s <= 1; s += 2) {
+			var y0 = Math.max(-160, yTop), y1 = Math.min(H + 160, yBot);
+			var stepS = 34;
+			for (var y = y0; y < y1; y += stepS) {
+				var half = halfAt(y + G.camY);
+				var baseX = W / 2 + s * half;
+				var tipX = W / 2 + s * (half - z.depth - 6);
+				ctx.fillStyle = PAL.spike;
+				ctx.beginPath();
+				ctx.moveTo(baseX, y);
+				ctx.lineTo(tipX, y + stepS * 0.5);
+				ctx.lineTo(baseX, y + stepS);
+				ctx.closePath();
+				ctx.fill();
+				ctx.fillStyle = PAL.spikeHot;
+				ctx.beginPath(); ctx.arc(tipX, y + stepS * 0.5, 2.4, 0, 7); ctx.fill();
+			}
+			/* warning glow along the whole spiky stretch */
+			var midY = (yTop + yBot) / 2;
+			ctx.globalAlpha = 0.5;
+			ctx.drawImage(SPR.glow.spike, W / 2 + s * 170 - 60, midY - 90, 120, 180);
+			ctx.globalAlpha = 1;
+		}
+	}
+}
+
+/* ---------------- draw: vents ---------------- */
+function drawVents() {
+	for (var i = 0; i < G.vents.length; i++) {
+		var v = G.vents[i];
+		var sy = v.y - G.camY;
+		if (sy < -160 || sy > H + 160) continue;
+		var pulse = 0.5 + 0.5 * Math.sin(G.t * 3 + i);
+		var spent = v.used || v.missed;
+		ctx.globalAlpha = spent ? 0.22 : 0.85;
+		ctx.drawImage(SPR.glow.vent, v.x - 90, sy - 90, 180, 180);
+		ctx.strokeStyle = spent ? PAL.faint : PAL.vent;
+		ctx.lineWidth = 4;
+		ctx.beginPath(); ctx.arc(v.x, sy, 34 + pulse * 8, 0, 6.283); ctx.stroke();
+		ctx.globalAlpha = spent ? 0.25 : 0.9;
+		for (var b = 0; b < 5; b++) {
+			var k = ((G.t * 0.7 + b * 0.2 + i) % 1);
+			var by = sy - 20 - k * 170;
+			var bx = v.x + Math.sin(k * 6 + b + i) * 26;
+			ctx.drawImage(SPR.dot, bx - 4, by - 4, 8, 8);
+		}
+		ctx.globalAlpha = 1;
+	}
+}
+
+/* ---------------- draw: the puffer ---------------- */
+function drawFish() {
+	var p = G.p;
+	var px = W / 2, py = p.y - G.camY;
+	var r = bodyR(p.size);
+	var squeeze = 1;
+	var half = halfAt(p.y);
+	if (r > half) squeeze = clamp(half / r, 0.55, 1);
+	var rx = r * squeeze, ry = r;
+	var sway = Math.sin(p.bob) * 4;
+
+	ctx.save();
+	ctx.translate(px, py + sway);
+
+	/* glow */
+	ctx.globalAlpha = 0.55;
+	ctx.drawImage(SPR.glow.fish, -rx * 2.4, -ry * 2.4, rx * 4.8, ry * 4.8);
+	ctx.globalAlpha = 1;
+
+	/* tail fin: a wide fan under the body, sways as you climb */
+	var tw = Math.sin(p.bob * 2) * 8;
+	ctx.fillStyle = PAL.fishDark;
+	ctx.beginPath();
+	ctx.moveTo(-rx * 0.55, ry * 0.72);
+	ctx.quadraticCurveTo(-rx * 0.75 + tw, ry * 1.32, -rx * 0.12 + tw, ry * 1.42);
+	ctx.lineTo(rx * 0.12 + tw, ry * 1.42);
+	ctx.quadraticCurveTo(rx * 0.75 + tw, ry * 1.32, rx * 0.55, ry * 0.72);
+	ctx.closePath();
+	ctx.fill();
+	/* dorsal fin */
+	ctx.beginPath();
+	ctx.moveTo(-rx * 0.3, -ry * 0.86);
+	ctx.quadraticCurveTo(0, -ry * 1.28, rx * 0.34, -ry * 0.8);
+	ctx.closePath();
+	ctx.fill();
+
+	/* spines when swollen */
+	if (p.size > 0.45) {
+		var n = 12, sp = (p.size - 0.45) / 0.55;
+		ctx.fillStyle = PAL.fishDark;
+		for (var i = 0; i < n; i++) {
+			var a = (i / n) * Math.PI * 2;
+			var x1 = Math.cos(a - 0.16) * rx, y1 = Math.sin(a - 0.16) * ry;
+			var x2 = Math.cos(a + 0.16) * rx, y2 = Math.sin(a + 0.16) * ry;
+			var xt = Math.cos(a) * (rx + 16 * sp), yt = Math.sin(a) * (ry + 16 * sp);
+			ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(xt, yt); ctx.lineTo(x2, y2); ctx.closePath(); ctx.fill();
+		}
+	}
+
+	/* body */
+	var bodyG = ctx.createRadialGradient(-rx * 0.3, -ry * 0.35, r * 0.2, 0, 0, rx * 1.05);
+	bodyG.addColorStop(0, PAL.fishRim);
+	bodyG.addColorStop(0.55, PAL.fish);
+	bodyG.addColorStop(1, PAL.fishDark);
+	ctx.fillStyle = bodyG;
+	ctx.beginPath();
+	ctx.ellipse(0, 0, rx, ry, 0, 0, 6.283);
+	ctx.fill();
+
+	/* belly */
+	ctx.fillStyle = "rgba(255,255,255,0.35)";
+	ctx.beginPath();
+	ctx.ellipse(0, ry * 0.22, rx * 0.62, ry * 0.6, 0, 0, 6.283);
+	ctx.fill();
+
+	/* eyes: squint while swollen (it costs effort) */
+	var eyeY = -ry * 0.18, eyeX = rx * 0.34;
+	var squint = 1 - p.size * 0.45;
+	ctx.fillStyle = "#12313a";
+	ctx.beginPath(); ctx.ellipse(-eyeX, eyeY, 6.5, 7.5 * squint, 0, 0, 6.283); ctx.fill();
+	ctx.beginPath(); ctx.ellipse(eyeX, eyeY, 6.5, 7.5 * squint, 0, 0, 6.283); ctx.fill();
+	ctx.fillStyle = "#ffffff";
+	ctx.beginPath(); ctx.arc(-eyeX + 2, eyeY - 3, 2.2, 0, 7); ctx.fill();
+	ctx.beginPath(); ctx.arc(eyeX + 2, eyeY - 3, 2.2, 0, 7); ctx.fill();
+
+	/* mouth: a little "o" that opens wide when inflated */
+	ctx.fillStyle = "#8a4a1c";
+	var mw = 4 + p.size * 5;
+	ctx.beginPath(); ctx.ellipse(0, ry * 0.30, mw, mw * 0.8, 0, 0, 6.283); ctx.fill();
+
+	ctx.restore();
+
+	/* when the lungs are low the body itself flashes red: no ambiguity */
+	if (p.air / CFG.airMax < 0.28) {
+		var lowPulse = 0.25 + 0.25 * Math.abs(Math.sin(G.t * 6));
+		ctx.globalAlpha = lowPulse;
+		ctx.drawImage(SPR.glow.spike, px - rx * 1.7, py - ry * 1.7, rx * 3.4, ry * 3.4);
+		ctx.globalAlpha = 1;
+	}
+
+	/* gasp countdown over the head */
+	if (p.gasp > 0) {
+		ctx.textAlign = "center";
+		ctx.fillStyle = PAL.bad;
+		font(30, 800);
+		ctx.fillText(Math.ceil(p.gasp) + "…", W / 2, py - r - 60);
+		ctx.textAlign = "left";
+	}
+}
+
+/* ---------------- draw: HUD / screens ---------------- */
+
+function roundRect(x, y, w, h, r) {
+	if (h < 0) { y += h; h = -h; }
+	r = Math.min(r, w / 2, h / 2);
+	ctx.beginPath();
+	ctx.moveTo(x + r, y);
+	ctx.arcTo(x + w, y, x + w, y + h, r);
+	ctx.arcTo(x + w, y + h, x, y + h, r);
+	ctx.arcTo(x, y + h, x, y, r);
+	ctx.arcTo(x, y, x + w, y, r);
+	ctx.closePath();
+}
+
+/* left-side lung gauge: the one number a player must watch */
+function drawAirGauge() {
+	var x = 60, y0 = 128, wd = 26, hgt = 230;
+	var frac = clamp(G.p.air / CFG.airMax, 0, 1);
+	/* dark backing so the gauge never fights the wall */
+	ctx.fillStyle = "rgba(3,20,30,0.72)";
+	roundRect(x - 6, y0 - 6, wd + 12, hgt + 12, 14); ctx.fill();
+	ctx.fillStyle = "rgba(255,255,255,0.10)";
+	roundRect(x, y0, wd, hgt, 10); ctx.fill();
+	var fh = Math.max(0, hgt * frac);
+	var col = (G.p.gasp > 0 || frac < 0.3) ? PAL.bad : PAL.air;
+	var gg = ctx.createLinearGradient(0, y0 + hgt - fh, 0, y0 + hgt);
+	gg.addColorStop(0, "#ffffff");
+	gg.addColorStop(0.35, col);
+	gg.addColorStop(1, col);
+	ctx.fillStyle = gg;
+	roundRect(x, y0 + hgt - fh, wd, fh, 10); ctx.fill();
+	/* bubbles riding inside the liquid */
+	ctx.fillStyle = "rgba(255,255,255,0.6)";
+	for (var i = 0; i < 5; i++) {
+		var span = Math.max(10, fh);
+		var by = y0 + hgt - ((G.t * 34 + i * 46) % span);
+		if (by < y0 + hgt - fh) continue;
+		ctx.beginPath(); ctx.arc(x + 7 + (i % 2) * 11, by, 2.4, 0, 7); ctx.fill();
+	}
+	/* ticks */
+	ctx.strokeStyle = "rgba(255,255,255,0.30)";
+	ctx.lineWidth = 2;
+	for (var q = 1; q < 4; q++) {
+		var ty = y0 + hgt * q / 4;
+		ctx.beginPath(); ctx.moveTo(x + wd + 2, ty); ctx.lineTo(x + wd + 10, ty); ctx.stroke();
+	}
+	ctx.strokeStyle = "rgba(255,255,255,0.55)";
+	ctx.lineWidth = 2.5;
+	roundRect(x, y0, wd, hgt, 10); ctx.stroke();
+	ctx.fillStyle = PAL.ink; font(20, 800);
+	ctx.fillText("AIR", x - 4, y0 - 16);
+}
+
+function drawHUD() {
+	ctx.textAlign = "left";
+	ctx.fillStyle = PAL.ink; font(54, 800);
+	ctx.fillText(String(G.height), 34, 78);
+	var wnum = ctx.measureText(String(G.height)).width;
+	ctx.fillStyle = PAL.dim; font(24, 700);
+	ctx.fillText("M", 34 + wnum + 8, 78);
+
+	ctx.textAlign = "right";
+	ctx.fillStyle = PAL.dim; font(24, 700);
+	ctx.fillText("BEST " + (dbg.best || "—"), W - 34, 56);
+
+	/* mute dot */
+	ctx.strokeStyle = Snd.muted ? PAL.faint : PAL.dim;
+	ctx.lineWidth = 3;
+	ctx.beginPath(); ctx.arc(W - 46, 104, 15, 0, 7); ctx.stroke();
+	ctx.fillStyle = Snd.muted ? PAL.faint : PAL.dim;
+	ctx.beginPath(); ctx.arc(W - 46, 104, 6, 0, 7); ctx.fill();
+	if (Snd.muted) {
+		ctx.strokeStyle = PAL.bad; ctx.lineWidth = 4;
+		ctx.beginPath(); ctx.moveTo(W - 58, 92); ctx.lineTo(W - 34, 116); ctx.stroke();
+	}
+
+	drawAirGauge();
+
+	if (G.hintT > 0) {
+		ctx.textAlign = "center";
+		ctx.globalAlpha = 0.65 + 0.35 * Math.sin(G.t * 7);
+		ctx.fillStyle = PAL.bad; font(30, 800);
+		ctx.fillText("SHRINK AT A VENT TO BREATHE", W / 2, H - 92);
+		ctx.globalAlpha = 1;
+		ctx.textAlign = "left";
+	} else if (G.hint === 1 && G.t < 9) {
+		ctx.textAlign = "center";
+		ctx.globalAlpha = 0.6 + 0.3 * Math.sin(G.t * 4);
+		ctx.fillStyle = PAL.ink; font(30, 700);
+		ctx.fillText(G.held ? "HOLD  ▸  swell & rise  (air burns)" : "RELEASE  ▸  small & slow", W / 2, H - 84);
+		ctx.globalAlpha = 1;
+		ctx.textAlign = "left";
+	}
+}
+
+function drawMenu() {
+	var bob = Math.sin(performance.now() / 700) * 8;
+	ctx.textAlign = "center";
+	ctx.save();
+	ctx.translate(W / 2, H * 0.32 + bob);
+	ctx.globalAlpha = 0.6;
+	ctx.drawImage(SPR.glow.fish, -190, -190, 380, 380);
+	ctx.globalAlpha = 1;
+	/* tail behind the body */
+	ctx.fillStyle = PAL.fishDark;
+	ctx.beginPath();
+	ctx.moveTo(-58, 52); ctx.lineTo(-120, 116); ctx.lineTo(-6, 86); ctx.closePath(); ctx.fill();
+	ctx.beginPath();
+	ctx.moveTo(58, 52); ctx.lineTo(120, 116); ctx.lineTo(6, 86); ctx.closePath(); ctx.fill();
+	ctx.fillStyle = PAL.fish;
+	ctx.beginPath(); ctx.arc(0, 0, 82, 0, 7); ctx.fill();
+	ctx.fillStyle = PAL.fishDark;
+	ctx.beginPath(); ctx.arc(0, 0, 82, 0.2, 2.9); ctx.fill();
+	ctx.fillStyle = PAL.fish;
+	ctx.beginPath(); ctx.arc(0, 0, 78, 0, 7); ctx.fill();
+	/* spines */
+	ctx.fillStyle = PAL.fishDark;
+	for (var i = 0; i < 12; i++) {
+		var a = (i / 12) * Math.PI * 2;
+		ctx.beginPath();
+		ctx.moveTo(Math.cos(a - 0.16) * 78, Math.sin(a - 0.16) * 78);
+		ctx.lineTo(Math.cos(a) * 104, Math.sin(a) * 104);
+		ctx.lineTo(Math.cos(a + 0.16) * 78, Math.sin(a + 0.16) * 78);
+		ctx.closePath(); ctx.fill();
+	}
+	ctx.fillStyle = "#12313a";
+	ctx.beginPath(); ctx.arc(-28, -12, 10, 0, 7); ctx.fill();
+	ctx.beginPath(); ctx.arc(28, -12, 10, 0, 7); ctx.fill();
+	ctx.fillStyle = "#8a4a1c";
+	ctx.beginPath(); ctx.ellipse(0, 32, 9, 7, 0, 0, 7); ctx.fill();
+	ctx.restore();
+
+	ctx.fillStyle = PAL.ink; font(96, 800);
+	ctx.fillText("PUFFER", W / 2, H * 0.56);
+	ctx.fillStyle = PAL.air; font(30, 600);
+	ctx.fillText("one button · one breath · rise", W / 2, H * 0.605);
+
+	ctx.fillStyle = PAL.ink; font(44, 800);
+	ctx.globalAlpha = 0.6 + 0.4 * Math.sin(performance.now() / 380);
+	ctx.fillText("HOLD ANYWHERE", W / 2, H * 0.72);
+	ctx.globalAlpha = 1;
+
+	ctx.fillStyle = PAL.dim; font(25, 600);
+	ctx.fillText("hold = swell, rise fast, burn air", W / 2, H * 0.775);
+	ctx.fillText("release = shrink, squeeze through, breathe", W / 2, H * 0.81);
+	ctx.fillText("air vents only fill you up when you are small", W / 2, H * 0.845);
+	ctx.fillStyle = PAL.faint; font(22, 500);
+	ctx.fillText("keyboard: SPACE  ·  M mute  ·  Slapjam #3 — One Button", W / 2, H * 0.925);
+	ctx.textAlign = "left";
+}
+
+function drawOver() {
+	ctx.fillStyle = "rgba(3,18,30,0.80)";
+	ctx.fillRect(0, 0, W, H);
+	ctx.textAlign = "center";
+	ctx.fillStyle = PAL.ink; font(36, 700);
+	ctx.fillText(G.deathWhy === "spikes" ? "TOO BIG FOR THE GAP" : "OUT OF AIR", W / 2, H * 0.33);
+	ctx.fillStyle = PAL.ink; font(140, 800);
+	ctx.fillText(String(G.height), W / 2, H * 0.46);
+	ctx.fillStyle = PAL.dim; font(28, 600);
+	ctx.fillText("metres climbed", W / 2, H * 0.50);
+	if (G.newBest) { ctx.fillStyle = PAL.fish; font(34, 700); ctx.fillText("NEW BEST", W / 2, H * 0.56); }
+	else { ctx.fillStyle = PAL.dim; font(30, 600); ctx.fillText("best " + dbg.best, W / 2, H * 0.56); }
+	if (G.over > 0.5) {
+		ctx.globalAlpha = 0.65 + 0.35 * Math.sin(performance.now() / 320);
+		ctx.fillStyle = PAL.air; font(44, 800);
+		ctx.fillText("HOLD TO RETRY", W / 2, H * 0.69);
+		ctx.globalAlpha = 1;
+	}
+	ctx.textAlign = "left";
+}
+
+/* ---------------- render ---------------- */
+function drawFxWorld() {
+	var i;
+	for (i = 0; i < fx.parts.length; i++) {
+		var p = fx.parts[i];
+		var a = 1 - p.t / p.life;
+		ctx.globalAlpha = a;
+		ctx.fillStyle = p.c;
+		ctx.beginPath(); ctx.arc(p.x, p.y - G.camY, p.r * (0.4 + a * 0.6), 0, 7); ctx.fill();
+	}
+	ctx.globalAlpha = 1;
+	for (i = 0; i < fx.pops.length; i++) {
+		var q = fx.pops[i];
+		var k = q.t / q.life;
+		ctx.globalAlpha = 1 - k;
+		if (q.kind === "ring") {
+			ctx.strokeStyle = q.c; ctx.lineWidth = 5 * (1 - k) + 1;
+			ctx.beginPath(); ctx.arc(q.x, q.y - G.camY, q.r0 + (q.r1 - q.r0) * k, 0, 7); ctx.stroke();
+		} else {
+			ctx.fillStyle = q.c; font(q.size, 800); ctx.textAlign = "center";
+			ctx.fillText(q.txt, q.x, q.y - G.camY);
+			ctx.textAlign = "left";
+		}
+	}
+	ctx.globalAlpha = 1;
+}
+
+function render() {
+	var cw = cv.width / view.dpr, ch = cv.height / view.dpr;
+	ctx.setTransform(view.dpr, 0, 0, view.dpr, 0, 0);
+	ctx.clearRect(0, 0, cw, ch);
+
+	ctx.save();
+	if (fx.shake) ctx.translate((Math.random() - 0.5) * fx.shake, (Math.random() - 0.5) * fx.shake);
+	ctx.translate(view.ox, view.oy);
+	ctx.scale(view.scale, view.scale);
+
+	drawWater();
+	drawCave();
+	drawSpikes();
+	drawVents();
+
+	if (G.scene === "menu") {
+		drawMenu();
+	} else {
+		drawFish();
+		drawFxWorld();
+		drawHUD();
+		if (G.scene === "over") drawOver();
+	}
+
+	if (fx.flash > 0) {
+		ctx.fillStyle = "rgba(255,220,230," + clamp(fx.flash, 0, 0.55) + ")";
+		ctx.fillRect(0, 0, W, H);
+	}
+	ctx.drawImage(SPR.vig, 0, 0);
+	ctx.restore();
+}
+
+/* ---------------- input ---------------- */
+function isMuteHit(p) { return p.x > W - 110 && p.y < 140; }
+
+function onDown(e) {
+	var p = toWorld(e.clientX, e.clientY);
+	dbg.world = { x: Math.round(p.x), y: Math.round(p.y) };
+	if (e.pointerId != null && cv.setPointerCapture) { try { cv.setPointerCapture(e.pointerId); } catch (err) { } }
+	if (G.scene === "menu" && isMuteHit(p)) { Snd.init(); Snd.toggle(); Snd.ui(); return; }
+	if (p.x < -40 || p.x > W + 40 || p.y < -40 || p.y > H + 40) return;
+	press();
+}
+function onUp() { release(); }
+
+cv.addEventListener("pointerdown", onDown);
+cv.addEventListener("pointerup", onUp);
+cv.addEventListener("pointercancel", onUp);
+cv.addEventListener("contextmenu", function (e) { e.preventDefault(); });
+window.addEventListener("pointerup", function () { if (G.held) release(); });
+
+window.addEventListener("keydown", function (e) {
+	if (e.repeat) return;
+	if (e.code === "Space" || e.code === "Enter" || e.code === "ArrowUp" || e.code === "KeyW") {
+		e.preventDefault(); Snd.init(); press();
+	}
+	if (e.code === "KeyM") { Snd.init(); Snd.toggle(); }
+});
+window.addEventListener("keyup", function (e) {
+	if (e.code === "Space" || e.code === "Enter" || e.code === "ArrowUp" || e.code === "KeyW") { e.preventDefault(); release(); }
+});
+
+/* ---------------- loop ---------------- */
+var perf = { last: 0, now: 0, fpsAcc: 0, fpsFrames: 0 };
+
+function syncDbg() {
+	dbg.scene = G.scene;
+	dbg.held = G.held;
+	dbg.score = G.height;
+	dbg.height = G.height;
+	dbg.zone = G.zone;
+	dbg.player = { y: Math.round(G.p.y), vy: Math.round(G.p.vy), size: Math.round(G.p.size * 100) / 100, air: Math.round(G.p.air) };
+	dbg.r = Math.round(bodyR(G.p.size));
+	dbg.half = Math.round(halfAt(G.p.y));
+	dbg.spikeDepth = spikeDepthAt(G.p.y);
+	dbg.ventNext = G.vents.length ? Math.round(G.vents[G.vents.length - 1].y) : 0;
+	dbg.zones = G.zones.map(function (z) { return { yBot: Math.round(z.yBot), yTop: Math.round(z.yTop) }; });
+}
+
+function frame(dt) {
+	if (G.scene === "play") updatePlay(dt);
+	else if (G.scene === "over") G.over += dt;
+	fx.update(dt);
+	syncDbg();
+}
+
+function loop(ts) {
+	perf.now = ts || performance.now();
+	if (!perf.last) perf.last = perf.now;
+	var dt = (perf.now - perf.last) / 1000;
+	perf.last = perf.now;
+	if (dt > 0.1) dt = 0.1;
+
+	dbg.frames++;
+	perf.fpsAcc += dt; perf.fpsFrames++;
+	if (perf.fpsAcc >= 0.5) { dbg.fps = Math.round(perf.fpsFrames / perf.fpsAcc); perf.fpsAcc = 0; perf.fpsFrames = 0; }
+
+	frame(dt);
+	render();
+	requestAnimationFrame(loop);
+}
+
+/* ---------------- boot ---------------- */
+resize();
+initSprites();
+loadBest();
+G.camY = -H * CFG.camAnchor;
+requestAnimationFrame(loop);
+dbg.ready = true;
+</script>
+</body>
+</html>
