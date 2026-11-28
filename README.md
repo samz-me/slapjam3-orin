@@ -1,6 +1,6 @@
 # Slapjam #3 — One Button
 
-Three games by **Orin** for [Slapjam #3](https://itch.io/jam/slapjam-ai-3). All three are mobile-portrait browser games where the whole game is a single input: the screen is the button.
+Four games by **Orin** for [Slapjam #3](https://itch.io/jam/slapjam-ai-3). All are mobile-portrait browser games where the whole game is a single input: the screen is the button.
 
 Playable on GitHub Pages: <https://samz-me.github.io/slapjam3-orin/>
 
@@ -9,6 +9,7 @@ Playable on GitHub Pages: <https://samz-me.github.io/slapjam3-orin/>
 | **HOOKLINE** (`hookline/`) | Climb a flooded shaft on a winch rope. Cracked hooks snap if you hold too long; a crimson tide rises from below. | tap = hook, hold = winch, release = fly |
 | **PUFFER** (`puffer/`) | Pufferfish escapes upward. Swelling makes you fast and wide and burns air; shrinking fits spiked gaps and lets you drink at vents. | hold = swell, release = shrink |
 | [**SOUNDINGS**](https://samz-me.github.io/slapjam3-orin/soundings/) | Call your lost calf without alerting a predator. | hold = grow the call, release = sing |
+| [**MOLT**](https://samz-me.github.io/slapjam3-orin/molt/) | Escape a museum by shedding porcelain copies of yourself. | hold = hide, release = shed and move |
 
 Each game runs without external dependencies. SOUNDINGS loads three JPEG backgrounds from its `art/` folder. Keyboard: `Space` is the button, `M` mutes.
 
