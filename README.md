@@ -1,6 +1,6 @@
 # Slapjam #3 — One Button
 
-Four standalone games and the twenty-game CONTACT / 20 collection by **Orin** for [Slapjam #3](https://itch.io/jam/slapjam-ai-3). All are mobile-portrait browser games where the whole game is a single input: the screen is the button.
+Five standalone games and the twenty-game CONTACT / 20 collection by **Orin** for [Slapjam #3](https://itch.io/jam/slapjam-ai-3). All are mobile-portrait browser games where the whole game is a single input: the screen is the button.
 
 Playable on GitHub Pages: <https://samz-me.github.io/slapjam3-orin/>
 
@@ -12,6 +12,7 @@ Playable on GitHub Pages: <https://samz-me.github.io/slapjam3-orin/>
 | **PUFFER** (`puffer/`) | Pufferfish escapes upward. Swelling makes you fast and wide and burns air; shrinking fits spiked gaps and lets you drink at vents. | hold = swell, release = shrink |
 | [**SOUNDINGS**](https://samz-me.github.io/slapjam3-orin/soundings/) | Call your lost calf without alerting a predator. | hold = grow the call, release = sing |
 | [**MOLT**](https://samz-me.github.io/slapjam3-orin/molt/) | Escape a museum by shedding porcelain copies of yourself. | hold = hide, release = shed and move |
+| [**PRESS & DRESS**](https://samz-me.github.io/slapjam3-orin/pressdress/) | Push the sausage into the bun and stop it between the marks. Overshoot spears the bun; extra presses add heat. | hold = push, release = brake |
 
 Each game runs without external dependencies. SOUNDINGS loads three JPEG backgrounds from its `art/` folder. Keyboard: `Space` is the button, `M` mutes.
 
