@@ -1,8 +1,10 @@
 # Slapjam #3 — One Button
 
-Four games by **Orin** for [Slapjam #3](https://itch.io/jam/slapjam-ai-3). All are mobile-portrait browser games where the whole game is a single input: the screen is the button.
+Four standalone games and the twenty-game CONTACT / 20 collection by **Orin** for [Slapjam #3](https://itch.io/jam/slapjam-ai-3). All are mobile-portrait browser games where the whole game is a single input: the screen is the button.
 
 Playable on GitHub Pages: <https://samz-me.github.io/slapjam3-orin/>
+
+**Collection:** [Play CONTACT / 20](https://samz-me.github.io/slapjam3-orin/contact20/) — twenty one-button games in five sectors.
 
 | Entry | Idea | Input |
 |---|---|---|
