@@ -17,6 +17,8 @@ Playable on GitHub Pages: <https://samz-me.github.io/slapjam3-orin/>
 
 Each game runs without external dependencies. SOUNDINGS loads three JPEG backgrounds from its `art/` folder. Keyboard: `Space` is the button, `M` mutes.
 
+**HOOKLINE** is hosted twice: `hookline/` is the current build (adds haptic feedback on grab, release, snap, zone and death), and `hookline-original/` is the first build kept byte-for-byte unchanged — <https://samz-me.github.io/slapjam3-orin/hookline-original/>.
+
 ## Local
 
 Open `index.html` at the repo root for the menu, or open the `index.html` in any game folder directly. Serving over HTTP is enough — no build step.

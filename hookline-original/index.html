@@ -1,0 +1,1229 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#05070d">
+<title>HOOKLINE — one button, one rope</title>
+<style>
+	html,body{margin:0;padding:0;background:#05070d;overflow:hidden;height:100%;
+		-webkit-tap-highlight-color:transparent;user-select:none;-webkit-user-select:none;
+		font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+	#c{display:block;position:fixed;inset:0;touch-action:none}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+"use strict";
+/* =====================================================================
+   HOOKLINE — Slapjam #3 "One Button"
+   One input (tap / hold / release) drives a rope. y axis points DOWN.
+   ===================================================================== */
+
+var W = 720, H = 1280;
+
+var cv = document.getElementById("c");
+var ctx = cv.getContext("2d");
+var view = { scale: 1, ox: 0, oy: 0, dpr: 1 };
+
+var PAL = {
+	bgTop: "#0a1020", bgBot: "#04060c",
+	wallFar: "#0c1524", wallMid: "#101b2d", wallNear: "#15233a",
+	ink: "#eaf3ff", dim: "#7b8aa0", faint: "#404e63",
+	rope: "#6ff2d3", player: "#f2fffb", halo: "#3fe3c2",
+	hook: "#ffc75e", drift: "#74d8ff", weak: "#ff5f8e",
+	mist: "#060a12", mistEdge: "#2f8494", spike: "#ff4d7d"
+};
+
+var dbg = window.__dbg = {
+	scene: "menu", score: 0, best: 0, frames: 0, fps: 0,
+	downs: 0, ups: 0, world: { x: -1, y: -1 }, errors: [], audio: "idle", muted: false,
+	held: false, rope: { attached: false, L: 0 }, player: { x: 0, y: 0 }, hooks: [], target: null
+};
+window.addEventListener("error", function (e) { dbg.errors.push(String(e.message)); });
+
+/* ---------------- fit / input mapping ---------------- */
+function resize() {
+	var cw = window.innerWidth, ch = window.innerHeight;
+	var dpr = Math.min(window.devicePixelRatio || 1, 2);
+	cv.width = Math.round(cw * dpr);
+	cv.height = Math.round(ch * dpr);
+	cv.style.width = cw + "px";
+	cv.style.height = ch + "px";
+	view.dpr = dpr;
+	view.scale = Math.min(cw / W, ch / H);
+	view.ox = (cw - W * view.scale) / 2;
+	view.oy = (ch - H * view.scale) / 2;
+}
+window.addEventListener("resize", resize);
+window.addEventListener("orientationchange", function () { setTimeout(resize, 60); });
+
+function toWorld(clientX, clientY) {
+	return { x: (clientX - view.ox) / view.scale, y: (clientY - view.oy) / view.scale };
+}
+
+/* ---------------- audio (WebAudio blips, no assets) ---------------- */
+var Snd = {
+	ctx: null, muted: false, master: null,
+	init: function () {
+		if (this.ctx) return;
+		var AC = window.AudioContext || window.webkitAudioContext;
+		if (!AC) { dbg.audio = "unsupported"; return; }
+		this.ctx = new AC();
+		this.master = this.ctx.createGain();
+		this.master.gain.value = this.muted ? 0 : 0.45;
+		this.master.connect(this.ctx.destination);
+		dbg.audio = "ready";
+	},
+	resume: function () { if (this.ctx && this.ctx.state === "suspended") this.ctx.resume(); },
+	toggle: function () {
+		this.muted = !this.muted; dbg.muted = this.muted;
+		if (this.master) this.master.gain.value = this.muted ? 0 : 0.45;
+	},
+	blip: function (freq, dur, type, vol, slideTo) {
+		if (!this.ctx || this.muted) return;
+		var t = this.ctx.currentTime;
+		var o = this.ctx.createOscillator(), g = this.ctx.createGain();
+		o.type = type || "square";
+		o.frequency.setValueAtTime(freq, t);
+		if (slideTo) o.frequency.exponentialRampToValueAtTime(Math.max(40, slideTo), t + dur);
+		g.gain.setValueAtTime(0, t);
+		g.gain.linearRampToValueAtTime(vol == null ? 0.2 : vol, t + 0.008);
+		g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+		o.connect(g); g.connect(this.master);
+		o.start(t); o.stop(t + dur + 0.02);
+	},
+	grab: function () { this.blip(300, 0.10, "triangle", 0.16, 700); },
+	launch: function () { this.blip(520, 0.14, "sawtooth", 0.10, 180); },
+	snap: function () { this.blip(700, 0.12, "square", 0.16, 90); },
+	miss: function () { this.blip(140, 0.12, "sine", 0.10, 90); },
+	dead: function () { this.blip(220, 0.55, "sine", 0.28, 60); },
+	ui: function () { this.blip(480, 0.07, "triangle", 0.12, 720); }
+};
+
+/* ---------------- fx ---------------- */
+var fx = {
+	parts: [], pops: [], shake: 0, flash: 0, stop: 0,
+	burst: function (x, y, n, color, spd, up) {
+		for (var i = 0; i < n; i++) {
+			var a = Math.random() * Math.PI * 2, s = (spd || 260) * (0.35 + Math.random());
+			this.parts.push({
+				x: x, y: y, vx: Math.cos(a) * s, vy: Math.sin(a) * s - (up || 0),
+				life: 0.3 + Math.random() * 0.5, t: 0, r: 3 + Math.random() * 7, c: color, g: 1
+			});
+		}
+	},
+	ring: function (x, y, color, r0, r1) {
+		this.pops.push({ kind: "ring", x: x, y: y, t: 0, life: 0.5, c: color, r0: r0, r1: r1 || r0 * 3 });
+	},
+	text: function (x, y, txt, color, size) {
+		this.pops.push({ kind: "text", x: x, y: y, t: 0, life: 1.0, c: color, txt: txt, size: size || 40 });
+	},
+	shakeIt: function (v) { this.shake = Math.max(this.shake, v); },
+	update: function (dt) {
+		var i;
+		for (i = this.parts.length - 1; i >= 0; i--) {
+			var p = this.parts[i];
+			p.t += dt;
+			if (p.t >= p.life) { this.parts.splice(i, 1); continue; }
+			p.vy += 300 * dt;
+			p.x += p.vx * dt; p.y += p.vy * dt;
+			p.vx *= 0.94; p.vy *= 0.94;
+		}
+		for (i = this.pops.length - 1; i >= 0; i--) {
+			var q = this.pops[i];
+			q.t += dt;
+			if (q.kind === "text") q.y -= 46 * dt;
+			if (q.t >= q.life) this.pops.splice(i, 1);
+		}
+		this.shake *= Math.pow(0.0016, dt);
+		if (this.shake < 0.4) this.shake = 0;
+		if (this.flash > 0) this.flash -= dt * 2.4;
+	},
+	clear: function () { this.parts.length = 0; this.pops.length = 0; this.shake = 0; this.flash = 0; }
+};
+
+/* ---------------- config ---------------- */
+var CFG = {
+	grav: 1900,
+	drag: 0.18,
+	winchDamp: 3.2,      /* velocity damping while the winch is on: kills pinball orbits */
+	minLaunch: 650,      /* guaranteed upward pop on release */
+	pull: 5600,          /* winch acceleration toward the hook while the button is held */
+	rampSpeed: 7,        /* how fast the winch spins up (1/s) */
+	maxRope: 640,
+	grabRange: 640,
+	wallL: 74, wallR: W - 74,
+	pr: 25,
+	meterPx: 20,
+	zoneMeters: 40,
+	mistStart: 900,
+	mistBase: 24,
+	weakHold: 0.62
+};
+
+/* ---------------- state ---------------- */
+var G = {
+	scene: "menu",
+	held: false,
+	t: 0, camY: 0, tideS: H * 1.02,
+	p: { x: W / 2, y: 0, vx: 0, vy: 0 },
+	rope: { on: false, hook: null, L: 0, ramp: 0 },
+	hooks: [], spikes: [], motes: [], tail: [],
+	genY: 0, hookI: 0,
+	height: 0, maxHeight: 0, zone: 1, zoneClock: 0, banner: 0,
+	cool: 0, miss: 0, rush: 0, speedHint: 0, pending: false,
+	hint: 1, over: 0, newBest: false,
+	surge: { next: 20, active: 0, warn: 0, n: 0, rate: 230, late: 0 }
+};
+dbg.G = G;
+
+/* ---------------- helpers ---------------- */
+function clamp(v, a, b) { return v < a ? a : (v > b ? b : v); }
+function rnd(a, b) { return a + Math.random() * (b - a); }
+function nz(i, s) { var v = Math.sin(i * 127.1 + s * 311.7) * 43758.5453; return v - Math.floor(v); }
+
+/* ---------------- best score ---------------- */
+function loadBest() { try { dbg.best = parseInt(localStorage.getItem("hookline.best") || "0", 10) || 0; } catch (e) { dbg.best = 0; } }
+function saveBest(v) { try { localStorage.setItem("hookline.best", String(v)); } catch (e) { } }
+
+/* ---------------- world generation ---------------- */
+function addHook() {
+	var zone = G.zone;
+	var gap = 330 - Math.min(80, (zone - 1) * 12) + rnd(-20, 40);
+	var side = (G.hookI % 2 === 0) ? 1 : -1;
+	var baseX = 360 + side * rnd(150, 215);
+	var h = {
+		x: clamp(baseX, 140, W - 140),
+		y: G.genY - gap,
+		r: 20,
+		baseX: 0, pull: CFG.pull,
+		zone: zone,
+		drift: 0, phase: Math.random() * 6.28, dspeed: 0,
+		weak: false, holdT: 0, broken: false, pulse: Math.random() * 6.28
+	};
+	h.baseX = h.x;
+	if (zone >= 2 && G.hookI % 3 === 2) { h.drift = rnd(52, 86); h.dspeed = rnd(0.7, 1.15); }
+	if (zone >= 3 && G.hookI % 4 === 1) { h.weak = true; h.pull = CFG.pull * 1.55; }
+	G.genY = h.y;
+	G.hooks.push(h);
+
+	/* wall spikes appear from zone 3, on the opposite wall, telegraphed by color */
+	if (zone >= 4 && G.hookI % 2 === 1 && Math.random() < 0.7) {
+		var left = (h.x > 360);
+		G.spikes.push({
+			left: left, y: h.y + rnd(40, 120),
+			h: 96, depth: 38, w: 58
+		});
+	}
+	G.hookI++;
+}
+
+function generateAhead() {
+	var guard = 0;
+	while (G.genY > G.camY - 1500 && guard++ < 40) addHook();
+}
+
+/* ---------------- reset ---------------- */
+function startRun() {
+	G.scene = "play";
+	G.held = true;
+	G.t = 0;	G.camY = -H * 0.50; G.tideS = H * 1.02;
+	G.p = { x: W / 2, y: 0, vx: 0, vy: 0 };
+	G.rope = { on: false, hook: null, L: 0, ramp: 0 };
+	G.hooks.length = 0; G.spikes.length = 0; G.motes.length = 0; G.tail.length = 0;
+	G.genY = 0; G.hookI = 0;
+	G.height = 0; G.maxHeight = 0; G.zone = 1; G.banner = 0;
+	G.cool = 0; G.miss = 0; G.rush = 0; G.pending = false;
+	G.hint = 1; G.over = 0; G.newBest = false;
+	G.surge.next = 20; G.surge.active = 0; G.surge.warn = 0; G.surge.n = 0;
+	dbg.score = 0;
+	fx.clear();
+	/* first hook sits almost straight above the start: a free, readable first grab */
+	G.hooks.push({ x: 400, y: -340, r: 22, baseX: 400, pull: CFG.pull, zone: 1, drift: 0, phase: 0, dspeed: 0, weak: false, holdT: 0, broken: false, pulse: 0 });
+	G.genY = -340; G.hookI = 1;
+	generateAhead();
+}
+
+/* ---------------- targeting ---------------- */
+function findTarget() {
+	var best = null, bd = 1e9;
+	for (var i = 0; i < G.hooks.length; i++) {
+		var h = G.hooks[i];
+		if (h.broken) continue;
+		if (h.y > G.p.y - 70) continue;              /* only hooks clearly above the climber */
+		var dx = h.x - G.p.x, dy = h.y - G.p.y;
+		var d = Math.sqrt(dx * dx + dy * dy);
+		if (d > CFG.grabRange) continue;
+		if (d < bd) { bd = d; best = h; }
+	}
+	return best;
+}
+
+function attach(h) {
+	var dx = h.x - G.p.x, dy = h.y - G.p.y;
+	var d = Math.sqrt(dx * dx + dy * dy);
+	G.rope.on = true;
+	G.rope.hook = h;
+	G.rope.L = d;
+	G.rope.ramp = 0;
+	h.holdT = 0;
+	Snd.grab();
+	fx.ring(G.p.x, G.p.y, PAL.rope, 16, 74);
+	fx.burst(h.x, h.y, 8, PAL.hook, 210);
+	fx.shakeIt(5);
+}
+
+function detach(silent) {
+	if (!G.rope.on) return;
+	var h = G.rope.hook;
+	G.rope.on = false; G.rope.hook = null;
+	G.cool = 0.13;
+	var sp = Math.sqrt(G.p.vx * G.p.vx + G.p.vy * G.p.vy);
+	var boost = (G.p.vy < -180) ? 1.12 : 1.02;   /* reward letting go while rising */
+	G.p.vx *= boost; G.p.vy *= boost;
+	/* the rope snaps you free: even a late release lifts, so a mis-timed let-go
+	   costs height instead of ending the run */
+	if (G.p.vy > -CFG.minLaunch) G.p.vy = -CFG.minLaunch;
+	if (!silent) {
+		Snd.launch();
+		fx.ring(G.p.x, G.p.y, PAL.halo, 20, 90);
+		fx.burst(G.p.x, G.p.y, 7, PAL.halo, 200);
+		if (sp > 900) { fx.text(G.p.x, G.p.y - 70, "SNAP", PAL.drift, 34); fx.shakeIt(7); }
+	}
+	G.held = G.held; /* keep the hold state as-is; release comes from pointerup */
+}
+
+function snapWeak() {
+	var h = G.rope.hook;
+	if (h) { h.broken = true; }
+	G.rope.on = false; G.rope.hook = null;
+	G.cool = 0.22;
+	G.p.vy += 180;
+	Snd.snap();
+	fx.flash = 0.5;
+	fx.shakeIt(18);
+	if (h) fx.burst(h.x, h.y, 16, PAL.weak, 330);
+	fx.text(G.p.x, G.p.y - 120, "CRACKED!", PAL.weak, 40);
+}
+
+/* ---------------- press / release ---------------- */
+function press() {
+	Audio_init();
+	dbg.downs++;
+	if (G.scene === "menu") {
+		Snd.ui(); startRun();
+		var h0 = findTarget(); if (h0) attach(h0);
+		return;
+	}
+	if (G.scene === "over") {
+		Snd.ui(); if (G.over < 0.55) return;
+		startRun();
+		var h1 = findTarget(); if (h1) attach(h1);
+		return;
+	}
+	if (G.scene !== "play") return;
+	G.held = true;
+	if (G.rope.on) return;
+	if (G.cool > 0) { G.pending = true; return; }   /* do not swallow a fast re-press */
+	var h = findTarget();
+	if (h) attach(h);
+	else G.miss = 0.25;      /* nothing in reach yet: keep holding, the next hook gets caught */
+}
+
+function release() {
+	dbg.ups++;
+	G.pending = false;
+	var wasHeld = G.held;
+	G.held = false;
+	if (G.scene === "play" && G.rope.on && wasHeld) detach(false);
+	else if (G.scene === "over" && G.over > 0.4) { startRun(); }
+}
+
+function Audio_init() { Snd.init(); Snd.resume(); }
+
+/* ---------------- physics ---------------- */
+function stepPhysics(dt) {
+	var p = G.p;
+	p.vy += CFG.grav * dt;
+
+	if (G.rope.on && G.held) {
+		var hk = G.rope.hook;
+		G.rope.ramp = Math.min(1, G.rope.ramp + CFG.rampSpeed * dt);
+		var dxw = hk.x - p.x, dyw = hk.y - p.y;
+		var dw = Math.sqrt(dxw * dxw + dyw * dyw) || 1;
+		var acc = (hk.pull || CFG.pull) * G.rope.ramp;
+		p.vx += (dxw / dw) * acc * dt;
+		p.vy += (dyw / dw) * acc * dt;
+		/* winch damping: without it the pull behaves like an undamped spring and
+		   the climber pinballs around the hook instead of arriving and hanging */
+		var wd = Math.exp(-CFG.winchDamp * dt);
+		p.vx *= wd; p.vy *= wd;
+		G.rope.L = dw;
+		if (hk.weak) {
+			hk.holdT += dt;
+			if (hk.holdT > CFG.weakHold) { snapWeak(); }
+		}
+	}
+
+	p.x += p.vx * dt;
+	p.y += p.vy * dt;
+
+	var k = Math.pow(1 - CFG.drag, dt);
+	p.vx *= k; p.vy *= k;
+
+	if (p.x < CFG.wallL + CFG.pr) { p.x = CFG.wallL + CFG.pr; p.vx = Math.abs(p.vx) * 0.45; }
+	if (p.x > CFG.wallR - CFG.pr) { p.x = CFG.wallR - CFG.pr; p.vx = -Math.abs(p.vx) * 0.45; }
+
+	var sp = Math.sqrt(p.vx * p.vx + p.vy * p.vy);
+	if (sp > 2100) { p.vx *= 2100 / sp; p.vy *= 2100 / sp; }
+}
+
+function spikeHit(p) {
+	for (var i = 0; i < G.spikes.length; i++) {
+		var s = G.spikes[i];
+		var cx = s.left ? (CFG.wallL + s.depth) : (CFG.wallR - s.depth);
+		var nx = clamp(p.x, s.left ? CFG.wallL : (CFG.wallR - s.depth), s.left ? (CFG.wallL + s.depth) : CFG.wallR);
+		var ny = clamp(p.y, s.y - s.h / 2, s.y + s.h / 2);
+		var dx = p.x - nx, dy = p.y - ny;
+		if (dx * dx + dy * dy < (CFG.pr * 0.82) * (CFG.pr * 0.82)) return s;
+	}
+	return null;
+}
+
+function die(reason) {
+	if (G.scene !== "play") return;
+	G.deathWhy = reason || "mist";
+	dbg.death = { reason: reason || "?", x: Math.round(G.p.x), y: Math.round(G.p.y),
+		tide: Math.round(G.tideS), cam: Math.round(G.camY), h: G.height, zone: G.zone,
+		surging: G.surge.active > 0, vy: Math.round(G.p.vy) };
+	G.scene = "over"; G.over = 0;
+	G.held = false;
+	if (G.rope.on) { G.rope.on = false; G.rope.hook = null; }
+	Snd.dead(); fx.shakeIt(30); fx.flash = 0.7;
+	fx.burst(G.p.x, G.p.y, 26, PAL.weak, 420);
+	if (G.height > dbg.best) { dbg.best = G.height; saveBest(dbg.best); G.newBest = true; }
+	dbg.scene = "over";
+}
+
+/* ---------------- update ---------------- */
+function updatePlay(dt) {
+	G.t += dt;
+	if (G.cool > 0) G.cool -= dt;
+	if (G.miss > 0) G.miss -= dt;
+	G.pending = false;
+	/* while the button is held the rope keeps reaching for the nearest hook above:
+	   a press is never wasted, holding is one continuous "catch and pull" */
+	if (G.held && !G.rope.on && G.cool <= 0) {
+		var hq = findTarget();
+		if (hq) attach(hq);
+	}
+
+	var steps = 2, h = dt / steps, i;
+	for (i = 0; i < steps; i++) stepPhysics(h);
+
+	/* height + zones */
+	G.height = Math.max(G.height, Math.floor(-G.p.y / CFG.meterPx));
+	dbg.score = G.height;
+	var z = 1 + Math.floor(G.height / CFG.zoneMeters);
+	if (z > G.zone) {
+		G.zone = z;
+		G.banner = 2.4;
+		if (z === 2) fx.text(W / 2, G.p.y - 210, "ZONE II · DRIFTING HOOKS", PAL.drift, 32);
+		if (z === 3) fx.text(W / 2, G.p.y - 210, "ZONE III · CRACKED HOOKS", PAL.weak, 32);
+		if (z === 4) fx.text(W / 2, G.p.y - 210, "ZONE IV · WALL SPIKES", PAL.spike, 32);
+		if (z === 5) fx.text(W / 2, G.p.y - 210, "ZONE V · FASTER TIDE", PAL.ink, 32);
+	}
+	if (G.banner > 0) G.banner -= dt;
+
+	/* hooks drift */
+	for (i = 0; i < G.hooks.length; i++) {
+		var hk = G.hooks[i];
+		hk.pulse += dt * 3;
+		if (hk.drift) {
+			hk.phase += hk.dspeed * dt;
+			hk.x = clamp(hk.baseX + Math.sin(hk.phase) * hk.drift, 130, W - 130);
+		}
+	}
+
+	/* the tide below: screen-space chase. Climbing pushes it back to the bottom
+	   edge; standing still lets it creep up; every so often it surges. */
+	var camBefore = G.camY;
+	var camTarget = G.p.y - H * 0.50;
+	if (camTarget < G.camY) G.camY += (camTarget - G.camY) * Math.min(1, dt * 7);
+	G.tideS += (camBefore - G.camY);
+	if (G.tideS > H * 1.02) G.tideS = H * 1.02;
+	G.tideS -= (8 + Math.min(24, G.height * 0.16)) * dt;
+
+	G.surge.next -= dt;
+	if (G.surge.warn > 0) G.surge.warn -= dt;
+	if (G.surge.active > 0) {
+		G.surge.active -= dt;
+		G.tideS -= (G.surge.rate || 230) * dt;
+	}
+	if (G.surge.active <= 0 && G.surge.next <= 1.3 && G.surge.warn <= 0 && G.height > 12) {
+		G.surge.warn = 1.3;
+		Snd.blip(96, 0.5, "sine", 0.22, 60);
+	}
+	if (G.surge.next <= 0) {
+		/* late-game step: the same surge, but faster and longer once you are deep */
+		G.surge.late = clamp(G.height / 600, 0, 1);
+		G.surge.active = 2.0 + 0.4 * G.surge.late;
+		G.surge.rate = 230 + 80 * G.surge.late;
+		G.surge.n++;
+		G.surge.next = Math.max(12, 19 - G.height * 0.012) + Math.random() * 3;
+		G.surge.warn = 0;
+		Snd.blip(70, 0.7, "sawtooth", 0.20, 44);
+		fx.shakeIt(9);
+	}
+	if (G.p.y - G.camY + CFG.pr * 0.4 > G.tideS) die("mist");
+
+	/* hazards */
+	if (G.scene === "play" && spikeHit(G.p)) die("spike");
+
+	generateAhead();
+
+	/* cull */
+	for (i = G.hooks.length - 1; i >= 0; i--) {
+		if (G.hooks[i].y > G.camY + H + 400) {
+			if (G.rope.hook === G.hooks[i]) { G.rope.on = false; G.rope.hook = null; }
+			G.hooks.splice(i, 1);
+		}
+	}
+	for (i = G.spikes.length - 1; i >= 0; i--) {
+		if (G.spikes[i].y > G.camY + H + 400) G.spikes.splice(i, 1);
+	}
+
+	/* trail for the climber */
+	G.tail.push({ x: G.p.x, y: G.p.y });
+	if (G.tail.length > 11) G.tail.shift();
+
+	/* hint timer */
+	if (G.height > 3) G.hint = 0;
+}
+
+/* ---------------- sprite cache (software canvas needs cheap frames) ---------------- */
+var SPR = { glow: {}, dot: null, bg: null, vig: null };
+function mkCanvas(w, h) { var c = document.createElement("canvas"); c.width = w; c.height = h; return c; }
+function mkGlow(hex, size) {
+	var c = mkCanvas(size * 2, size * 2), g = c.getContext("2d");
+	var gr = g.createRadialGradient(size, size, 1, size, size, size);
+	gr.addColorStop(0, hexA(hex, 0.95));
+	gr.addColorStop(0.24, hexA(hex, 0.40));
+	gr.addColorStop(1, hexA(hex, 0));
+	g.fillStyle = gr; g.fillRect(0, 0, size * 2, size * 2);
+	return c;
+}
+function initSprites() {
+	SPR.glow.amber = mkGlow(PAL.hook, 96);
+	SPR.glow.cyan = mkGlow(PAL.drift, 96);
+	SPR.glow.pink = mkGlow(PAL.weak, 96);
+	SPR.glow.teal = mkGlow(PAL.halo, 120);
+	SPR.glow.white = mkGlow("#ffffff", 56);
+
+	var d = mkCanvas(10, 10), dg = d.getContext("2d");
+	var dgr = dg.createRadialGradient(5, 5, 0, 5, 5, 5);
+	dgr.addColorStop(0, "rgba(200,235,245,1)"); dgr.addColorStop(1, "rgba(200,235,245,0)");
+	dg.fillStyle = dgr; dg.fillRect(0, 0, 10, 10); SPR.dot = d;
+
+	var b = mkCanvas(W, H), bg = b.getContext("2d");
+	var lg = bg.createLinearGradient(0, 0, 0, H);
+	lg.addColorStop(0, PAL.bgTop); lg.addColorStop(1, PAL.bgBot);
+	bg.fillStyle = lg; bg.fillRect(0, 0, W, H); SPR.bg = b;
+
+	var v = mkCanvas(W, H), vg = v.getContext("2d");
+	var rg = vg.createRadialGradient(W / 2, H / 2, H * 0.30, W / 2, H / 2, H * 0.80);
+	rg.addColorStop(0, "rgba(0,0,0,0)"); rg.addColorStop(1, "rgba(0,0,0,0.60)");
+	vg.fillStyle = rg; vg.fillRect(0, 0, W, H); SPR.vig = v;
+}
+
+/* ---------------- draw: background ---------------- */
+function drawBackdrop() {
+	ctx.drawImage(SPR.bg, 0, 0);
+
+	/* soft light around the climber */
+	var px = G.p.x, py = G.p.y - G.camY;
+	ctx.globalAlpha = 0.42;
+	ctx.drawImage(SPR.glow.teal, px - 400, py - 400, 800, 800);
+	ctx.globalAlpha = 1;
+
+	/* dust motes, parallax 0.35 */
+	for (var i = 0; i < 34; i++) {
+		var s = nz(i, 7), s2 = nz(i, 13);
+		var mx = s * W;
+		var my = ((s2 * 2600) + G.camY * 0.35) % (H + 80);
+		if (my < -40) my += H + 80;
+		var r = 1.4 + nz(i, 21) * 2.0;
+		ctx.globalAlpha = 0.10 + 0.22 * nz(i, 31);
+		ctx.drawImage(SPR.dot, mx - r, my - r, r * 2, r * 2);
+	}
+	ctx.globalAlpha = 1;
+
+	/* vertical streaks when the climber moves fast: cheap sense of speed */
+	var spd = Math.abs(G.p.vy);
+	if (spd > 380) {
+		var k = clamp((spd - 380) / 1100, 0, 1);
+		ctx.strokeStyle = "rgba(150,230,240," + (0.10 * k) + ")";
+		ctx.lineWidth = 3;
+		for (var s2 = 0; s2 < 7; s2++) {
+			var sx = nz(s2, 61) * W;
+			var sy = ((nz(s2, 67) * 1600 + G.camY * 0.6 + G.t * 900 * Math.sign(G.p.vy)) % (H + 200));
+			if (sy < -100) sy += H + 200;
+			ctx.beginPath();
+			ctx.moveTo(sx, sy);
+			ctx.lineTo(sx, sy + 60 + 160 * k);
+			ctx.stroke();
+		}
+	}
+}
+
+/* ---------------- draw: canyon walls ---------------- */
+function wallEdge(par, base, amp, seed, dir) {
+	var top = -90, bot = H + 90, step = 68;
+	var yOff = G.camY * par;
+	var pts = [], y, idx, j;
+	for (y = top; y <= bot + step; y += step) {
+		idx = Math.floor((y - yOff) / step);
+		j = (nz(idx, seed) - 0.5) * amp + (nz(idx * 3.1, seed + 5) - 0.5) * amp * 0.45;
+		pts.push({ x: base + j, y: y });
+	}
+	return pts;
+}
+
+function fillWall(pts, color, dir) {
+	ctx.fillStyle = color;
+	ctx.beginPath();
+	ctx.moveTo(dir < 0 ? -4 : W + 4, -110);
+	for (var i = 0; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
+	ctx.lineTo(dir < 0 ? -4 : W + 4, H + 110);
+	ctx.closePath();
+	ctx.fill();
+}
+
+function rimWall(pts, color, w) {
+	ctx.strokeStyle = color;
+	ctx.lineWidth = w;
+	ctx.beginPath();
+	for (var i = 0; i < pts.length; i++) {
+		if (i === 0) ctx.moveTo(pts[i].x, pts[i].y); else ctx.lineTo(pts[i].x, pts[i].y);
+	}
+	ctx.stroke();
+}
+
+function drawCanyon() {
+	var layers = [
+		{ par: 0.20, base: CFG.wallL + 52, amp: 62, seed: 3, fill: "#091120", rim: "rgba(56,104,140,0.22)", rw: 2 },
+		{ par: 0.48, base: CFG.wallL + 20, amp: 40, seed: 17, fill: "#0e1a2b", rim: "rgba(74,168,178,0.30)", rw: 2.5 },
+		{ par: 1.00, base: CFG.wallL, amp: 13, seed: 31, fill: "#16253d", rim: "rgba(120,236,226,0.50)", rw: 3 }
+	];
+	for (var l = 0; l < layers.length; l++) {
+		var L = layers[l];
+		var left = wallEdge(L.par, L.base, L.amp, L.seed, -1);
+		var right = wallEdge(L.par, W - L.base, L.amp, L.seed + 6, 1);
+		fillWall(left, L.fill, -1);
+		fillWall(right, L.fill, 1);
+		rimWall(left, L.rim, L.rw);
+		rimWall(right, L.rim, L.rw);
+	}
+}
+
+/* ---------------- draw: hooks, spikes ---------------- */
+function hookColor(h) { return h.broken ? PAL.faint : (h.weak ? PAL.weak : (h.drift ? PAL.drift : PAL.hook)); }
+
+function drawHooks() {
+	var target = (G.scene === "play" && !G.rope.on) ? findTarget() : null;
+	for (var i = 0; i < G.hooks.length; i++) {
+		var h = G.hooks[i];
+		var sy = h.y - G.camY;
+		if (sy < -160 || sy > H + 160) continue;
+		var c = hookColor(h);
+		var pulse = 0.5 + 0.5 * Math.sin(h.pulse);
+		var r = h.r + pulse * 2.5;
+
+		/* anchor cable into the nearer wall: hook reads as a piton, not a coin */
+		var leftSide = h.x < W / 2;
+		var wx = leftSide ? CFG.wallL + 2 : CFG.wallR - 2;
+		ctx.strokeStyle = hexA(c, h.broken ? 0.08 : 0.20);
+		ctx.lineWidth = 3;
+		ctx.beginPath(); ctx.moveTo(wx, sy); ctx.lineTo(h.x - (leftSide ? r : -r), sy); ctx.stroke();
+		ctx.fillStyle = hexA(c, h.broken ? 0.12 : 0.35);
+		ctx.fillRect(leftSide ? wx - 5 : wx - 4, sy - 9, 9, 18);
+
+		ctx.save();
+		ctx.globalAlpha = h.broken ? 0.22 : 1;
+		var spr = h.broken ? null : (h.weak ? SPR.glow.pink : (h.drift ? SPR.glow.cyan : SPR.glow.amber));
+		if (spr) ctx.drawImage(spr, h.x - 66, sy - 66, 132, 132);
+
+		/* drifting hooks leave ghosts so the motion is visible in a still frame */
+		if (h.drift && !h.broken) {
+			var dirx = Math.cos(h.phase) * (h.drift > 0 ? 1 : -1);
+			ctx.globalAlpha = 0.16;
+			ctx.strokeStyle = c; ctx.lineWidth = 3;
+			ctx.beginPath(); ctx.arc(h.x - dirx * 16, sy, r, 0, 7); ctx.stroke();
+			ctx.beginPath(); ctx.arc(h.x - dirx * 32, sy, r * 0.85, 0, 7); ctx.stroke();
+			ctx.globalAlpha = 1;
+			/* motion arrow pair */
+			ctx.strokeStyle = hexA(c, 0.75); ctx.lineWidth = 3;
+			var ax = h.x + dirx * 40;
+			ctx.beginPath();
+			ctx.moveTo(ax, sy - 22); ctx.lineTo(ax + dirx * 10, sy); ctx.lineTo(ax, sy + 22);
+			ctx.stroke();
+		}
+
+		/* ring body: dark inside so it reads as a ring, bright rim */
+		ctx.fillStyle = "rgba(6,12,20,0.85)";
+		ctx.beginPath(); ctx.arc(h.x, sy, r - 1, 0, 7); ctx.fill();
+		ctx.strokeStyle = c; ctx.lineWidth = 5;
+		ctx.beginPath(); ctx.arc(h.x, sy, r, 0, 7); ctx.stroke();
+
+		/* the fang: this is what makes a ring read as a HOOK */
+		ctx.fillStyle = c;
+		ctx.beginPath();
+		ctx.moveTo(h.x - 9, sy + r - 3);
+		ctx.lineTo(h.x + 9, sy + r - 3);
+		ctx.lineTo(h.x, sy + r + 15);
+		ctx.closePath(); ctx.fill();
+
+		ctx.fillStyle = "#ffffff";
+		ctx.beginPath(); ctx.arc(h.x, sy, 5 + pulse * 2, 0, 7); ctx.fill();
+
+		/* cracked hook: six snapped segments + a live fuse while you hold */
+		if (h.weak && !h.broken) {
+			ctx.strokeStyle = hexA(PAL.weak, 0.9);
+			ctx.lineWidth = 4;
+			for (var a = 0; a < 6; a++) {
+				ctx.beginPath();
+				ctx.arc(h.x, sy, r + 15, a * 1.05 + 0.18, a * 1.05 + 0.72);
+				ctx.stroke();
+			}
+			if (G.rope.hook === h && G.held) {
+				var kk = clamp(h.holdT / CFG.weakHold, 0, 1);
+				ctx.strokeStyle = kk > 0.7 ? "#ffffff" : hexA("#ffffff", 0.55);
+				ctx.lineWidth = 6;
+				ctx.beginPath(); ctx.arc(h.x, sy, r + 26, -1.57, -1.57 + kk * 6.283); ctx.stroke();
+			}
+		}
+		ctx.restore();
+
+		/* rope fully reeled in: flash the hook and say it out loud */
+		if (G.rope.hook === h && G.rope.L < 130 && G.held) {
+			ctx.textAlign = "center";
+			ctx.globalAlpha = 0.55 + 0.35 * Math.abs(Math.sin(G.t * 8));
+			ctx.fillStyle = "#ffffff"; font(26, 800);
+			ctx.fillText("LET GO", h.x, sy - h.r - 56);
+			ctx.globalAlpha = 1;
+			ctx.textAlign = "left";
+		}
+		if (G.rope.hook === h && G.rope.L < 115 && G.held) {
+			var fa = 0.4 + 0.6 * Math.abs(Math.sin(G.t * 9));
+			ctx.strokeStyle = "rgba(255,255,255," + fa + ")";
+			ctx.lineWidth = 4;
+			ctx.beginPath(); ctx.arc(h.x, sy, h.r + 26 + 8 * fa, 0, 6.283); ctx.stroke();
+		}
+
+		if (target === h) {
+			var t2 = performance.now() / 1000;
+			ctx.save();
+			ctx.translate(h.x, sy);
+			ctx.rotate(t2 * 1.1);
+			ctx.strokeStyle = "rgba(255,255,255,0.8)";
+			ctx.lineWidth = 3;
+			ctx.setLineDash([12, 13]);
+			ctx.beginPath(); ctx.arc(0, 0, h.r + 34, 0, 6.283); ctx.stroke();
+			ctx.setLineDash([]);
+			ctx.restore();
+			/* aim line */
+			ctx.save();
+			ctx.strokeStyle = "rgba(200,255,245,0.30)";
+			ctx.lineWidth = 3;
+			ctx.setLineDash([5, 15]);
+			ctx.lineDashOffset = -performance.now() / 40;
+			ctx.beginPath();
+			ctx.moveTo(G.p.x, G.p.y - G.camY);
+			ctx.lineTo(h.x, sy);
+			ctx.stroke();
+			ctx.setLineDash([]);
+			ctx.restore();
+		}
+	}
+}
+
+function drawSpikes() {
+	for (var i = 0; i < G.spikes.length; i++) {
+		var s = G.spikes[i];
+		var sy = s.y - G.camY;
+		if (sy < -160 || sy > H + 160) continue;
+		var half = s.h / 2;
+		var n = 5, j;
+		var px0 = s.left ? CFG.wallL : CFG.wallR;
+		var tipx = s.left ? CFG.wallL + s.depth : CFG.wallR - s.depth;
+
+		ctx.save();
+		ctx.drawImage(SPR.glow.pink, tipx - 70, sy - 90, 140, 180);
+		for (j = 0; j < n; j++) {
+			var y0 = sy - half + (s.h / n) * j;
+			var y1 = y0 + s.h / n;
+			var my = (y0 + y1) / 2;
+			ctx.fillStyle = PAL.spike;
+			ctx.beginPath();
+			ctx.moveTo(px0, y0); ctx.lineTo(tipx, my); ctx.lineTo(px0, y1);
+			ctx.closePath(); ctx.fill();
+			/* hot tip */
+			ctx.fillStyle = "rgba(255,235,240,0.95)";
+			ctx.beginPath(); ctx.arc(tipx - (s.left ? 4 : -4), my, 3.4, 0, 7); ctx.fill();
+		}
+		ctx.restore();
+	}
+}
+
+/* ---------------- draw: player + rope ---------------- */
+function drawRope() {
+	if (!G.rope.on || !G.rope.hook) return;
+	var h = G.rope.hook;
+	var px = G.p.x, py = G.p.y - G.camY;
+	var hx = h.x, hy = h.y - G.camY;
+
+	ctx.save();
+	ctx.strokeStyle = hexA(PAL.rope, 0.13);
+	ctx.lineWidth = 16;
+	ctx.beginPath(); ctx.moveTo(px, py); ctx.lineTo(hx, hy); ctx.stroke();
+	ctx.strokeStyle = hexA(PAL.rope, 0.45);
+	ctx.lineWidth = 7;
+	ctx.beginPath(); ctx.moveTo(px, py); ctx.lineTo(hx, hy); ctx.stroke();
+	ctx.strokeStyle = "#eafff9";
+	ctx.lineWidth = 2.5;
+	ctx.beginPath(); ctx.moveTo(px, py); ctx.lineTo(hx, hy); ctx.stroke();
+
+	/* winch chevrons slide toward the hook while the button is held */
+	if (G.held) {
+		var dx = hx - px, dy = hy - py;
+		var len = Math.sqrt(dx * dx + dy * dy) || 1;
+		var ux = dx / len, uy = dy / len;
+		var nx2 = -uy, ny2 = ux;
+		ctx.strokeStyle = "rgba(190,255,240,0.75)";
+		ctx.lineWidth = 4;
+		for (var i = 0; i < 3; i++) {
+			var t = ((G.t * 1.6 + i * 0.33) % 1);
+			var cxp = px + dx * t, cyp = py + dy * t;
+			ctx.beginPath();
+			ctx.moveTo(cxp - ux * 11 + nx2 * 8, cyp - uy * 11 + ny2 * 8);
+			ctx.lineTo(cxp, cyp);
+			ctx.lineTo(cxp - ux * 11 - nx2 * 8, cyp - uy * 11 - ny2 * 8);
+			ctx.stroke();
+		}
+	}
+	ctx.restore();
+}
+
+function drawPlayer() {
+	var px = G.p.x, py = G.p.y - G.camY;
+	var sp = Math.sqrt(G.p.vx * G.p.vx + G.p.vy * G.p.vy);
+
+	/* trail */
+	if (G.tail.length > 1) {
+		ctx.save();
+		ctx.lineCap = "round";
+		for (var i = 1; i < G.tail.length; i++) {
+			var a = 1 - i / G.tail.length;
+			ctx.strokeStyle = "rgba(120,255,230," + (0.30 * a) + ")";
+			ctx.lineWidth = 14 * a;
+			ctx.beginPath();
+			ctx.moveTo(G.tail[i - 1].x, G.tail[i - 1].y - G.camY);
+			ctx.lineTo(G.tail[i].x, G.tail[i].y - G.camY);
+			ctx.stroke();
+		}
+		ctx.restore();
+	}
+
+	/* speed streak */
+	if (sp > 420) {
+		var k = clamp((sp - 420) / 900, 0, 1);
+		ctx.save();
+		ctx.strokeStyle = "rgba(150,255,235," + (0.22 * k) + ")";
+		ctx.lineWidth = 7;
+		var nx = -G.p.vx / (sp || 1), ny = -G.p.vy / (sp || 1);
+		ctx.beginPath();
+		ctx.moveTo(px + nx * 16, py + ny * 16);
+		ctx.lineTo(px + nx * (40 + 90 * k), py + ny * (40 + 90 * k));
+		ctx.stroke();
+		ctx.restore();
+	}
+
+	ctx.drawImage(SPR.glow.teal, px - 82, py - 82, 164, 164);
+	ctx.drawImage(SPR.glow.white, px - 52, py - 52, 104, 104);
+
+	/* body with a dark rim so it survives bright backgrounds */
+	ctx.fillStyle = "rgba(4,16,18,0.85)";
+	ctx.beginPath(); ctx.arc(px, py, 20, 0, 7); ctx.fill();
+	ctx.fillStyle = PAL.player;
+	ctx.beginPath(); ctx.arc(px, py, 16.5, 0, 7); ctx.fill();
+
+	/* eyes look along the velocity */
+	var ex = px + clamp(G.p.vx / 900, -1, 1) * 5;
+	var ey = py + clamp(G.p.vy / 900, -1, 1) * 5;
+	ctx.fillStyle = "#08221f";
+	ctx.beginPath(); ctx.arc(ex - 5.5, ey - 2, 3.4, 0, 7); ctx.fill();
+	ctx.beginPath(); ctx.arc(ex + 5.5, ey - 2, 3.4, 0, 7); ctx.fill();
+
+}
+
+
+/* ---------------- draw: danger band under the climber ---------------- */
+function drawDanger() {
+	if (G.scene !== "play") return;
+	var playerS = G.p.y - G.camY;
+	var gap = G.tideS - playerS;
+	var k = clamp(1 - (gap - 110) / 560, 0, 1);
+	if (k <= 0.02) return;
+	var pulse = 0.75 + 0.25 * Math.sin(G.t * 7);
+	var y0 = Math.max(0, G.tideS - 300);
+	var y1 = Math.min(H + 10, G.tideS);
+	if (y1 <= y0) return;
+	var g = ctx.createLinearGradient(0, y0, 0, y1);
+	g.addColorStop(0, "rgba(255,50,100,0)");
+	g.addColorStop(0.65, "rgba(255,46,96," + (0.20 * k * pulse) + ")");
+	g.addColorStop(1, "rgba(255,60,110," + (0.55 * k * pulse) + ")");
+	ctx.fillStyle = g;
+	ctx.fillRect(0, y0, W, y1 - y0);
+}
+
+/* ---------------- draw: mist ---------------- */
+function drawMist() {
+	var my = G.tideS;
+	if (my > H + 240) return;
+	var top = Math.max(-80, my);
+	var g = ctx.createLinearGradient(0, top, 0, Math.max(top + 60, H));
+	g.addColorStop(0, "rgba(96,16,36,0.55)");
+	g.addColorStop(0.12, "rgba(28,10,20,0.97)");
+	g.addColorStop(1, "#05030a");
+	ctx.fillStyle = g;
+	ctx.beginPath();
+	ctx.moveTo(0, H + 90);
+	ctx.lineTo(0, top);
+	for (var x = 0; x <= W; x += 36) {
+		var wob = Math.sin((x * 0.011) + G.t * 1.6) * 13 + Math.sin((x * 0.027) - G.t * 2.3) * 8;
+		ctx.lineTo(x, top + wob);
+	}
+	ctx.lineTo(W, H + 90);
+	ctx.closePath();
+	ctx.fill();
+
+	/* bright crest: turns white-hot during a surge */
+	var surging = G.surge.active > 0;
+	var crestA = surging ? (0.55 + 0.45 * Math.sin(G.t * 18)) : 0.75;
+	ctx.strokeStyle = surging ? "rgba(255,235,240," + crestA + ")" : "rgba(255,88,124,0.95)";
+	ctx.lineWidth = surging ? 8 : 5;
+	ctx.beginPath();
+	for (var x2 = 0; x2 <= W; x2 += 36) {
+		var wob2 = Math.sin((x2 * 0.011) + G.t * 1.6) * 13 + Math.sin((x2 * 0.027) - G.t * 2.3) * 8;
+		if (x2 === 0) ctx.moveTo(x2, top + wob2); else ctx.lineTo(x2, top + wob2);
+	}
+	ctx.stroke();
+
+	/* surge warning */
+	if (G.surge.warn > 0 && G.scene === "play") {
+		var wa = 0.45 + 0.55 * Math.abs(Math.sin(G.t * 9));
+		ctx.textAlign = "center";
+		ctx.fillStyle = "rgba(255,120,150," + wa + ")";
+		font(34, 800);
+		ctx.fillText("TIDE SURGE", W / 2, Math.max(60, top - 34));
+		ctx.textAlign = "left";
+	}
+
+	/* embers lifting off the crest */
+	for (var i = 0; i < 9; i++) {
+		var ex = nz(i, 41) * W;
+		var rise = ((G.t * (26 + nz(i, 47) * 30) + nz(i, 53) * 220) % 220);
+		var ey = top - rise;
+		ctx.globalAlpha = (1 - rise / 220) * 0.55;
+		ctx.drawImage(SPR.glow.pink, ex - 7, ey - 7, 14, 14);
+	}
+	ctx.globalAlpha = 1;
+}
+
+/* ---------------- draw: HUD + screens ---------------- */
+function hexA(hex, a) {
+	var n = parseInt(hex.slice(1), 16);
+	var r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
+	return "rgba(" + r + "," + g + "," + b + "," + a + ")";
+}
+
+function font(size, weight) { ctx.font = (weight || 700) + " " + size + 'px system-ui,-apple-system,"Segoe UI",Roboto,sans-serif'; }
+
+function drawHUD() {
+	ctx.textAlign = "left";
+	ctx.fillStyle = PAL.ink; font(58, 800);
+	ctx.fillText(String(G.height), 34, 82);
+	var wnum = ctx.measureText(String(G.height)).width;
+	ctx.fillStyle = PAL.dim; font(26, 600);
+	ctx.fillText("M", 34 + wnum + 8, 82);
+
+	ctx.textAlign = "right";
+	ctx.fillStyle = PAL.dim; font(24, 600);
+	ctx.fillText("BEST " + dbg.best, W - 34, 56);
+
+	/* mute */
+	ctx.strokeStyle = Snd.muted ? PAL.faint : PAL.dim;
+	ctx.lineWidth = 3;
+	ctx.beginPath(); ctx.arc(W - 46, 106, 15, 0, 7); ctx.stroke();
+	ctx.fillStyle = Snd.muted ? PAL.faint : PAL.dim;
+	ctx.beginPath(); ctx.arc(W - 46, 106, 6, 0, 7); ctx.fill();
+	if (Snd.muted) {
+		ctx.strokeStyle = PAL.weak; ctx.lineWidth = 4;
+		ctx.beginPath(); ctx.moveTo(W - 58, 94); ctx.lineTo(W - 34, 118); ctx.stroke();
+	}
+
+	/* first-run coaching: the whole loop in three lines, then it gets out of the way */
+	if (G.t < 11 && G.height < 24) {
+		var msg = G.rope.on ? "HOLD  ▸  winch up the rope"
+			: (G.held ? "HOLD  ▸  grab the next hook" : "RELEASE  ▸  fly  ▸  hold again");
+		ctx.textAlign = "center";
+		ctx.globalAlpha = 0.60 + 0.30 * Math.sin(G.t * 4);
+		ctx.fillStyle = PAL.ink; font(30, 700);
+		ctx.fillText(msg, W / 2, H - 86);
+		ctx.globalAlpha = 1;
+	}
+	ctx.textAlign = "left";
+}
+
+function drawMenu() {
+	var bob = Math.sin(performance.now() / 700) * 6;
+	ctx.textAlign = "center";
+
+	/* rope demo line */
+	ctx.strokeStyle = hexA(PAL.rope, 0.5); ctx.lineWidth = 4;
+	ctx.beginPath(); ctx.moveTo(W / 2, H * 0.30); ctx.lineTo(W / 2, H * 0.46 + bob); ctx.stroke();
+
+	ctx.fillStyle = PAL.hook;
+	ctx.beginPath(); ctx.arc(W / 2, H * 0.30, 16, 0, 7); ctx.fill();
+	ctx.strokeStyle = PAL.hook; ctx.lineWidth = 4;
+	ctx.beginPath(); ctx.arc(W / 2, H * 0.30, 30, 0, 7); ctx.stroke();
+
+	ctx.drawImage(SPR.glow.teal, W / 2 - 78, H * 0.46 + bob - 78, 156, 156);
+	ctx.fillStyle = PAL.player;
+	ctx.beginPath(); ctx.arc(W / 2, H * 0.46 + bob, 16, 0, 7); ctx.fill();
+
+	ctx.fillStyle = PAL.ink; font(96, 800);
+	ctx.fillText("HOOKLINE", W / 2, H * 0.64);
+	ctx.fillStyle = PAL.rope; font(30, 600);
+	ctx.fillText("one button · one rope · climb the dark", W / 2, H * 0.685);
+
+	ctx.fillStyle = PAL.rope; font(46, 800);
+	ctx.globalAlpha = 0.72 + 0.28 * Math.abs(Math.sin(performance.now() / 380));
+	ctx.fillText("HOLD ANYWHERE", W / 2, H * 0.785);
+	ctx.globalAlpha = 1;
+
+	ctx.fillStyle = PAL.dim; font(25, 500);
+	ctx.fillText("hold = hook & reel  ·  release = fly", W / 2, H * 0.83);
+	ctx.fillText("keyboard: SPACE  ·  M mute", W / 2, H * 0.865);
+
+	ctx.fillStyle = PAL.faint; font(23, 500);
+	ctx.fillText("Slapjam #3 — One Button", W / 2, H * 0.93);
+	ctx.textAlign = "left";
+}
+
+function drawOver() {
+	ctx.fillStyle = "rgba(4,7,12,0.78)";
+	ctx.fillRect(0, 0, W, H);
+	ctx.textAlign = "center";
+	ctx.fillStyle = PAL.ink; font(38, 700);
+	var why = G.deathWhy === "spike" ? "SPIKED" : "THE TIDE GOT YOU";
+	ctx.fillText(why, W / 2, H * 0.335);
+	ctx.fillStyle = PAL.ink; font(27, 700);
+	ctx.globalAlpha = 0.85;
+	ctx.fillText(G.deathWhy === "spike" ? "Keep away from the wall spikes" : "Let go sooner — the tide follows you down", W / 2, H * 0.378);
+	ctx.globalAlpha = 1;
+	ctx.fillStyle = PAL.ink; font(140, 800);
+	ctx.fillText(String(G.height), W / 2, H * 0.47);
+	ctx.fillStyle = PAL.dim; font(28, 600);
+	ctx.fillText("metres climbed", W / 2, H * 0.51);
+
+	if (G.newBest) {
+		ctx.fillStyle = PAL.hook; font(34, 700);
+		ctx.fillText("NEW BEST", W / 2, H * 0.57);
+	} else {
+		ctx.fillStyle = PAL.dim; font(30, 600);
+		ctx.fillText("best " + dbg.best, W / 2, H * 0.57);
+	}
+	if (G.over > 0.55) {
+		ctx.globalAlpha = 0.65 + 0.35 * Math.sin(performance.now() / 320);
+		ctx.fillStyle = PAL.rope; font(44, 800);
+		ctx.fillText("HOLD TO RETRY", W / 2, H * 0.69);
+		ctx.globalAlpha = 0.30;
+		ctx.strokeStyle = PAL.rope; ctx.lineWidth = 3;
+		ctx.beginPath(); ctx.arc(W / 2, H * 0.795, 26, 0, 6.283); ctx.stroke();
+		ctx.globalAlpha = 1;
+	}
+	ctx.textAlign = "left";
+}
+
+/* ---------------- render ---------------- */
+function render() {
+	var cw = cv.width / view.dpr, ch = cv.height / view.dpr;
+	ctx.setTransform(view.dpr, 0, 0, view.dpr, 0, 0);
+	ctx.fillStyle = "#04060b";
+	ctx.fillRect(0, 0, cw, ch);
+
+	ctx.save();
+	if (fx.shake) ctx.translate((Math.random() - 0.5) * fx.shake, (Math.random() - 0.5) * fx.shake);
+	ctx.translate(view.ox, view.oy);
+	ctx.scale(view.scale, view.scale);
+
+	drawBackdrop();
+	ctx.save();
+	drawCanyon();
+	ctx.restore();
+
+	if (G.scene === "menu") {
+		drawMenu();
+	} else {
+		drawSpikes();
+		drawHooks();
+		drawRope();
+		if (G.scene === "play") drawPlayer();
+
+		/* particles/pops in world space */
+		ctx.save();
+		ctx.translate(0, -G.camY);
+		drawFx();
+		ctx.restore();
+
+		drawDanger();
+		drawMist();
+		if (G.scene === "play") drawHUD();
+
+		if (G.scene === "over") drawOver();
+	}
+
+	if (fx.flash > 0) {
+		ctx.fillStyle = "rgba(255,255,255," + clamp(fx.flash, 0, 0.5) + ")";
+		ctx.fillRect(0, 0, W, H);
+	}
+
+	/* vignette */
+	ctx.drawImage(SPR.vig, 0, 0);
+
+	ctx.restore();
+}
+
+function drawFx() {
+	var i;
+	for (i = 0; i < fx.parts.length; i++) {
+		var p = fx.parts[i];
+		var a = 1 - p.t / p.life;
+		ctx.globalAlpha = a;
+		ctx.fillStyle = p.c;
+		ctx.beginPath(); ctx.arc(p.x, p.y, p.r * (0.4 + a * 0.6), 0, 7); ctx.fill();
+	}
+	ctx.globalAlpha = 1;
+	for (i = 0; i < fx.pops.length; i++) {
+		var q = fx.pops[i];
+		var k = q.t / q.life;
+		ctx.globalAlpha = 1 - k;
+		if (q.kind === "ring") {
+			ctx.strokeStyle = q.c; ctx.lineWidth = 5 * (1 - k) + 1;
+			ctx.beginPath(); ctx.arc(q.x, q.y, q.r0 + (q.r1 - q.r0) * k, 0, 7); ctx.stroke();
+		} else {
+			ctx.fillStyle = q.c; font(q.size, 800); ctx.textAlign = "center";
+			ctx.fillText(q.txt, q.x, q.y);
+			ctx.textAlign = "left";
+		}
+	}
+	ctx.globalAlpha = 1;
+}
+
+/* ---------------- input ---------------- */
+function isMuteHit(p) { return p.x > W - 110 && p.y < 150; }
+function inMenuMute(p) { return G.scene === "menu" && isMuteHit(p); }
+
+function onDown(e) {
+	Audio_init();
+	var p = toWorld(e.clientX, e.clientY);
+	dbg.world = { x: Math.round(p.x), y: Math.round(p.y) };
+	if (e.pointerId != null && cv.setPointerCapture) { try { cv.setPointerCapture(e.pointerId); } catch (err) { } }
+	if (inMenuMute(p)) { Snd.toggle(); Snd.ui(); return; }
+	if (p.x < -40 || p.x > W + 40 || p.y < -40 || p.y > H + 40) return;
+	press();
+}
+function onUp(e) { release(); }
+
+cv.addEventListener("pointerdown", onDown);
+cv.addEventListener("pointerup", onUp);
+cv.addEventListener("pointercancel", onUp);
+cv.addEventListener("contextmenu", function (e) { e.preventDefault(); });
+window.addEventListener("pointerup", function (e) { if (G.held) release(); });
+
+window.addEventListener("keydown", function (e) {
+	if (e.repeat) return;
+	if (e.code === "Space" || e.code === "Enter" || e.code === "ArrowUp" || e.code === "KeyW") {
+		e.preventDefault();
+		Audio_init();
+		press();
+	}
+	if (e.code === "KeyM") { Audio_init(); Snd.toggle(); }
+});
+window.addEventListener("keyup", function (e) {
+	if (e.code === "Space" || e.code === "Enter" || e.code === "ArrowUp" || e.code === "KeyW") {
+		e.preventDefault();
+		release();
+	}
+});
+
+/* ---------------- loop ---------------- */
+var perf = { last: 0, now: 0, acc: 0, fpsAcc: 0, fpsFrames: 0 };
+
+function syncDbg() {
+	dbg.scene = G.scene;
+	dbg.score = G.height;
+	dbg.held = G.held;
+	dbg.player = { x: Math.round(G.p.x), y: Math.round(G.p.y), vx: Math.round(G.p.vx), vy: Math.round(G.p.vy) };
+	dbg.rope = { attached: G.rope.on, L: Math.round(G.rope.L), hook: G.rope.hook ? {
+		x: Math.round(G.rope.hook.x), y: Math.round(G.rope.hook.y),
+		weak: G.rope.hook.weak, drift: G.rope.hook.drift > 0, hold: Math.round(G.rope.hook.holdT * 100) / 100
+	} : null };
+	dbg.height = G.height; dbg.zone = G.zone; dbg.camY = Math.round(G.camY); dbg.tideS = Math.round(G.tideS);
+	dbg.hooks = G.hooks.map(function (h) { return { x: Math.round(h.x), y: Math.round(h.y), weak: h.weak, drift: h.drift > 0, broken: h.broken }; });
+	dbg.spikes = G.spikes.map(function (s) { return { left: s.left, y: Math.round(s.y) }; });
+	var t = findTarget();
+	dbg.target = t ? { x: Math.round(t.x), y: Math.round(t.y) } : null;
+}
+
+function frame(dt) {
+	if (G.scene === "play") updatePlay(dt);
+	else if (G.scene === "over") {
+		G.over += dt;
+		/* keep the mist animating so the screen stays alive */
+		G.tideS -= 24 * dt;
+	}
+	fx.update(dt);
+	syncDbg();
+}
+
+function loop(ts) {
+	perf.now = ts || performance.now();
+	if (!perf.last) perf.last = perf.now;
+	var dt = (perf.now - perf.last) / 1000;
+	perf.last = perf.now;
+	if (dt > 0.1) dt = 0.1;
+
+	dbg.frames++;
+	perf.fpsAcc += dt; perf.fpsFrames++;
+	if (perf.fpsAcc >= 0.5) { dbg.fps = Math.round(perf.fpsFrames / perf.fpsAcc); perf.fpsAcc = 0; perf.fpsFrames = 0; }
+
+	frame(dt);
+	render();
+	requestAnimationFrame(loop);
+}
+
+/* ---------------- boot ---------------- */
+resize();
+initSprites();
+loadBest();
+G.camY = -H * 0.50;
+requestAnimationFrame(loop);
+dbg.ready = true;
+</script>
+</body>
+</html>
