@@ -64,6 +64,36 @@ function toWorld(clientX, clientY) {
 	return { x: (clientX - view.ox) / view.scale, y: (clientY - view.oy) / view.scale };
 }
 
+/* ---------------- haptics (Android Chrome / navigator.vibrate; iOS Safari has none) ----------------
+   Patterns are short on purpose: a one-button game is touched dozens of times a minute, and a long
+   buzz on every grab turns into noise you stop feeling. */
+var Hapt = {
+	on: true,
+	log: [],
+	init: function () {
+		try { this.on = localStorage.getItem("hook.haptic") !== "0"; } catch (e) {}
+		dbg.haptLog = this.log; dbg.haptic = this.on;
+		return this;
+	},
+	buzz: function (label, pattern) {
+		if (!this.on) return;
+		this.log.push({ at: Date.now(), label: label, pattern: Object.prototype.toString.call(pattern) === "[object Array]" ? pattern.slice() : [pattern] });
+		if (this.log.length > 40) this.log.shift();
+		try { if (navigator.vibrate) navigator.vibrate(pattern); } catch (e) {}
+	},
+	toggle: function () {
+		this.on = !this.on;
+		try { localStorage.setItem("hook.haptic", this.on ? "1" : "0"); } catch (e) {}
+		if (this.on) this.buzz("toggle", 18);
+		return this.on;
+	},
+	grab: function () { this.buzz("grab", 14); },
+	letGo: function () { this.buzz("letGo", 9); },
+	snap: function () { this.buzz("snap", [0, 26, 18, 34]); },
+	zone: function () { this.buzz("zone", [0, 12, 44, 12]); },
+	dead: function () { this.buzz("dead", [0, 70, 55, 130]); }
+}.init();
+
 /* ---------------- audio (WebAudio blips, no assets) ---------------- */
 var Snd = {
 	ctx: null, muted: false, master: null,
@@ -270,7 +300,7 @@ function attach(h) {
 	G.rope.L = d;
 	G.rope.ramp = 0;
 	h.holdT = 0;
-	Snd.grab();
+	Snd.grab(); Hapt.grab();
 	fx.ring(G.p.x, G.p.y, PAL.rope, 16, 74);
 	fx.burst(h.x, h.y, 8, PAL.hook, 210);
 	fx.shakeIt(5);
@@ -288,7 +318,7 @@ function detach(silent) {
 	   costs height instead of ending the run */
 	if (G.p.vy > -CFG.minLaunch) G.p.vy = -CFG.minLaunch;
 	if (!silent) {
-		Snd.launch();
+		Snd.launch(); Hapt.letGo();
 		fx.ring(G.p.x, G.p.y, PAL.halo, 20, 90);
 		fx.burst(G.p.x, G.p.y, 7, PAL.halo, 200);
 		if (sp > 900) { fx.text(G.p.x, G.p.y - 70, "SNAP", PAL.drift, 34); fx.shakeIt(7); }
@@ -302,7 +332,7 @@ function snapWeak() {
 	G.rope.on = false; G.rope.hook = null;
 	G.cool = 0.22;
 	G.p.vy += 180;
-	Snd.snap();
+	Snd.snap(); Hapt.snap();
 	fx.flash = 0.5;
 	fx.shakeIt(18);
 	if (h) fx.burst(h.x, h.y, 16, PAL.weak, 330);
@@ -402,10 +432,11 @@ function die(reason) {
 	G.scene = "over"; G.over = 0;
 	G.held = false;
 	if (G.rope.on) { G.rope.on = false; G.rope.hook = null; }
-	Snd.dead(); fx.shakeIt(30); fx.flash = 0.7;
+	Snd.dead(); Hapt.dead(); fx.shakeIt(30); fx.flash = 0.7;
 	fx.burst(G.p.x, G.p.y, 26, PAL.weak, 420);
 	if (G.height > dbg.best) { dbg.best = G.height; saveBest(dbg.best); G.newBest = true; }
 	dbg.scene = "over";
+	dbg.haptic = Hapt.on;
 }
 
 /* ---------------- update ---------------- */
@@ -430,7 +461,7 @@ function updatePlay(dt) {
 	var z = 1 + Math.floor(G.height / CFG.zoneMeters);
 	if (z > G.zone) {
 		G.zone = z;
-		G.banner = 2.4;
+		G.banner = 2.4; Hapt.zone();
 		if (z === 2) fx.text(W / 2, G.p.y - 210, "ZONE II · DRIFTING HOOKS", PAL.drift, 32);
 		if (z === 3) fx.text(W / 2, G.p.y - 210, "ZONE III · CRACKED HOOKS", PAL.weak, 32);
 		if (z === 4) fx.text(W / 2, G.p.y - 210, "ZONE IV · WALL SPIKES", PAL.spike, 32);
@@ -1163,6 +1194,7 @@ window.addEventListener("keydown", function (e) {
 		press();
 	}
 	if (e.code === "KeyM") { Audio_init(); Snd.toggle(); }
+	if (e.code === "KeyH") { var on = Hapt.toggle(); dbg.haptic = on; }
 });
 window.addEventListener("keyup", function (e) {
 	if (e.code === "Space" || e.code === "Enter" || e.code === "ArrowUp" || e.code === "KeyW") {
@@ -1176,6 +1208,8 @@ var perf = { last: 0, now: 0, acc: 0, fpsAcc: 0, fpsFrames: 0 };
 
 function syncDbg() {
 	dbg.scene = G.scene;
+	dbg.haptLog = Hapt.log;
+	dbg.haptic = Hapt.on;
 	dbg.score = G.height;
 	dbg.held = G.held;
 	dbg.player = { x: Math.round(G.p.x), y: Math.round(G.p.y), vx: Math.round(G.p.vx), vy: Math.round(G.p.vy) };
