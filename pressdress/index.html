@@ -222,6 +222,13 @@ var D = {
 	SLOTW: 196, BUNX: 130, BUNY: 756, BUNW: 460, BUNH: 348
 };
 
+var STYLE_HINT = {
+	classic: "stop it deep",
+	cocktail: "short dog — stop early",
+	greasy: "slippery bun — it coasts",
+	jumbo: "heavy dog — it moves fast",
+	tight: "tight bun — be exact"
+};
 var STYLES = {
 	classic: { label: "CLASSIC DOG", b0: 0.56, b1: 0.94, cruise: 620, accel: 3100, brake: 9000, len: 300, wid: 126, c1: "#d05a44", c2: "#7d2a20" },
 	cocktail: { label: "COCKTAIL DOG", b0: 0.20, b1: 0.50, cruise: 560, accel: 3100, brake: 9000, len: 152, wid: 96, c1: "#dd6a4d", c2: "#8a3522" },
@@ -536,7 +543,8 @@ function buildTitle() {
 /* ---------------- game state ---------------- */
 var G = {
 	scene: "menu", score: 0, streak: 0, served: 0, messes: 0, t: 0,
-	dog: null, overT: 0, pending: false, hintT: 0, lastStyle: "", sameCount: 0
+	dog: null, overT: 0, down: false, hintT: 0, shallowT: 0, lastStyle: "", sameCount: 0,
+	styleSeen: {}
 };
 
 function styleFor(n) {
@@ -568,7 +576,10 @@ function newDog(forceName) {
 		brake: base.brake, len: base.len, wid: base.wid, c1: base.c1, c2: base.c2
 	};
 	if (name === "classic" && G.served === 0) { st.b0 = 0.42; st.b1 = 0.97; }  /* first dog is generous */
+	var firstTime = !G.styleSeen[st.name];
+	G.styleSeen[st.name] = true;
 	G.dog = {
+		styleHint: firstTime ? 3.0 : 0,
 		st: st, tipY: D.TIP0, v: 0, held: false, state: "ready",
 		presses: 0, heat: 0, resT: 0, kind: "", sq: 0, wob: 0, perfect: false, dressT: 0
 	};
@@ -577,8 +588,8 @@ function newDog(forceName) {
 
 function startRun() {
 	G.scene = "play"; G.score = 0; G.streak = 0; G.served = 0; G.messes = 0;
-	G.t = 0; G.overT = 0; G.pending = false; G.hintT = 2.5;
-	G.lastStyle = ""; G.sameCount = 0;
+	G.t = 0; G.overT = 0; G.hintT = 2.5; G.shallowT = 0;
+	G.lastStyle = ""; G.sameCount = 0; G.styleSeen = {};
 	dbg.score = 0; dbg.scene = "play"; dbg.served = 0; dbg.messes = 0;
 	fx.clear();
 	newDog();
@@ -592,7 +603,7 @@ function depthFrac() {
 function beginPush() {
 	if (G.scene !== "play" || !G.dog) return;
 	var d = G.dog;
-	if (d.state === "resolved") { G.pending = true; return; }
+	if (d.state === "resolved") return;   /* the hold is tracked by G.down, not queued */
 	if (d.held) return;
 	if (d.state === "resting" || d.state === "ready") {
 		d.presses++;
@@ -616,7 +627,7 @@ function mess(kind) {
 	G.streak = 0;
 	Snd.rumbleOff();
 	if (kind === "burn") {
-		Snd.burn(); fx.steam(d.tipY - d.st.len * 0.4, 360, 14);
+		Snd.burn(); fx.steam(360, d.tipY - d.st.len * 0.4, 14);
 		fx.float(360, D.MOUTH - 60, "BURNT", PAL.red, 62);
 		fx.shakeIt(12);
 	} else if (kind === "pierce") {
@@ -672,10 +683,7 @@ function onRest() {
 		return;
 	}
 	/* shallow: keep cooking */
-	if (d.presses >= 1) {
-		G.hintT = 1.0;
-		fx.float(360, 1244, "NOT DEEP ENOUGH — PRESS AGAIN", PAL.amber, 30);
-	}
+	if (d.presses >= 1) G.shallowT = 1.6;
 }
 
 function gameOver() {
@@ -692,23 +700,21 @@ function updatePlay(dt) {
 	var d = G.dog;
 	G.t += dt;
 	if (G.hintT > 0) G.hintT -= dt;
+	if (G.shallowT > 0) G.shallowT -= dt;
 	if (!d) return;
 
 	if (d.state !== "resolved") {
 		var heatRate = 0.048 + Math.min(0.075, G.served * 0.0032);
 		d.heat += heatRate * dt;
 
-		if (d.held) {
-			d.v = Math.min(d.st.cruise, d.v + d.st.accel * dt);
-			Snd.rumblePitch(d.v);
-		} else if (d.v > 0) {
-			d.v = Math.max(0, d.v - d.st.brake * dt);
+		if (d.held) Snd.rumblePitch(d.v);
+		var sub = Math.max(1, Math.ceil(dt / (1 / 120))), hstep = dt / sub;
+		for (var s = 0; s < sub; s++) {
+			if (d.held) d.v = Math.min(d.st.cruise, d.v + d.st.accel * hstep);
+			else if (d.v > 0) d.v = Math.max(0, d.v - d.st.brake * hstep);
+			if (d.v > 0) d.tipY += d.v * hstep;
 		}
-
-		if (d.v > 0) {
-			d.tipY += d.v * dt;
-			if (d.tipY > D.MOUTH && Math.random() < dt * 26) fx.steam(360, D.MOUTH - 4, 1);
-		}
+		if (d.tipY > D.MOUTH && Math.random() < dt * 26) fx.steam(360, D.MOUTH - 4, 1);
 		var f = depthFrac();
 		if (f > 1.03) { mess("pierce"); }
 		else if (!d.held && d.v === 0 && d.state === "moving") { d.state = "resting"; onRest(); }
@@ -724,11 +730,12 @@ function updatePlay(dt) {
 		}
 	}
 	if (d.wob > 0) d.wob = Math.max(0, d.wob - dt * 2.2);
+	if (d.styleHint > 0) d.styleHint -= dt;
 	var dd = dbg.dog || (dbg.dog = {});
 	dd.style = d.st.name; dd.state = d.state; dd.depth = +depthFrac().toFixed(3);
 	dd.v = Math.round(d.v); dd.heat = +d.heat.toFixed(3); dd.presses = d.presses;
 	dd.b0 = +d.st.b0.toFixed(3); dd.b1 = +d.st.b1.toFixed(3); dd.tipY = Math.round(d.tipY);
-	if (G.pending) { G.pending = false; beginPush(); }
+	if (G.down && !d.held && (d.state === "ready" || d.state === "resting")) beginPush();
 }
 
 /* ---------------- input ---------------- */
@@ -736,24 +743,27 @@ function isMuteHit(p) { return p.x > W - 108 && p.y < 104; }
 
 function onDown(e) {
 	Snd.init(); Snd.resume();
+	G.down = true;
 	dbg.downs++;
 	var p = toWorld(e.clientX, e.clientY);
 	dbg.world = { x: Math.round(p.x), y: Math.round(p.y) };
 	if (e.pointerId != null && cv.setPointerCapture) { try { cv.setPointerCapture(e.pointerId); } catch (err) { } }
-	if (!inWorld(p)) return;
-	if (isMuteHit(p)) { Snd.toggle(); Snd.ui(); return; }
+	if (!inWorld(p)) { G.down = false; return; }
+	if (isMuteHit(p)) { Snd.toggle(); Snd.ui(); G.down = false; return; }
 	if (G.scene === "menu") { startRun(); beginPush(); return; }
 	if (G.scene === "over") { startRun(); beginPush(); return; }
 	beginPush();
 }
 function onUp() {
 	dbg.ups++;
+	G.down = false;
 	if (G.scene === "play") endPush();
 }
 cv.addEventListener("pointerdown", onDown);
 cv.addEventListener("pointerup", onUp);
 cv.addEventListener("pointercancel", onUp);
 cv.addEventListener("pointerleave", onUp);
+cv.addEventListener("lostpointercapture", onUp);
 cv.addEventListener("contextmenu", function (e) { e.preventDefault(); });
 
 var keyHeld = false;
@@ -762,7 +772,7 @@ window.addEventListener("keydown", function (e) {
 	if (e.code !== "Space" && e.code !== "Enter" && e.code !== "ArrowDown") return;
 	e.preventDefault();
 	if (keyHeld) return;
-	keyHeld = true;
+	keyHeld = true; G.down = true;
 	dbg.downs++;
 	Snd.init(); Snd.resume();
 	if (G.scene === "menu") { startRun(); beginPush(); return; }
@@ -771,7 +781,7 @@ window.addEventListener("keydown", function (e) {
 });
 window.addEventListener("keyup", function (e) {
 	if (e.code !== "Space" && e.code !== "Enter" && e.code !== "ArrowDown") return;
-	keyHeld = false;
+	keyHeld = false; G.down = false;
 	dbg.ups++;
 	if (G.scene === "play") endPush();
 });
@@ -1061,10 +1071,10 @@ function drawHeat(d) {
 	ctx.fillStyle = "#e8cdb3";
 	ctx.fillText("HEAT", x + w + 14, y + 19);
 	if (d.presses >= 2 && d.state !== "resolved") {
-		ctx.textAlign = "right";
-		ctx.font = "700 17px system-ui,-apple-system,'Segoe UI',sans-serif";
-		ctx.fillStyle = "rgba(255,160,120,0.85)";
-		ctx.fillText("each extra press adds HEAT", x - 2, y + 48);
+		ctx.textAlign = "center";
+		ctx.font = "700 18px system-ui,-apple-system,'Segoe UI',sans-serif";
+		ctx.fillStyle = "rgba(255,170,130,0.95)";
+		ctx.fillText("each extra press adds HEAT", 360, y - 16);
 	} else if (hh > 0.55) {
 		ctx.textAlign = "right";
 		ctx.font = "700 17px system-ui,-apple-system,'Segoe UI',sans-serif";
@@ -1132,9 +1142,22 @@ function renderPlay() {
 	fx.draw();
 	drawHUD();
 	drawTicket(d);
+	if (d.styleHint > 0) {
+		ctx.textAlign = "center";
+		ctx.globalAlpha = Math.min(1, d.styleHint);
+		ctx.font = "800 24px system-ui,-apple-system,'Segoe UI',sans-serif";
+		ctx.fillStyle = PAL.mint;
+		ctx.fillText(STYLE_HINT[d.st.name] || "", 360, 108);
+		ctx.globalAlpha = 1;
+	}
 	drawHeat(d);
 	/* hint */
-	if (G.hintT > 0 || (G.served === 0 && d.presses === 0)) {
+	if (G.shallowT > 0) {
+		ctx.textAlign = "center";
+		ctx.font = "800 27px system-ui,-apple-system,'Segoe UI',sans-serif";
+		ctx.fillStyle = PAL.amber;
+		ctx.fillText("NOT DEEP ENOUGH — PRESS AGAIN", 360, 1252);
+	} else if (G.hintT > 0 || (G.served === 0 && d.presses === 0)) {
 		ctx.textAlign = "center";
 		ctx.font = "800 30px system-ui,-apple-system,'Segoe UI',sans-serif";
 		ctx.globalAlpha = 0.6 + 0.4 * Math.sin(G.t * 4);
