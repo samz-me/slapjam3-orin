@@ -21,7 +21,7 @@ Each game runs without external dependencies. SOUNDINGS loads three JPEG backgro
 
 **HOOKLINE v2** — the Phaser 3 port at `hookline-v2/`, built from the jam upload: identical climb, but each hook, launch and death cue is re-pitched and re-levelled a few percent at random, so repeated actions stop sounding like a loop — <https://samz-me.github.io/slapjam3-orin/hookline-v2/>.
 
-**HOOKLINE v3** — adds a local run log at `hookline-v3/`: total runs per mode, best height and best Burnline time, median height and run length, death causes (tide vs spikes), and the last eight attempts. It is written to `localStorage` on the player's own device — no network request, no analytics service, nothing leaves the game. Open it from `RUN LOG` in the menu or with `T`; a small `CLEAR DATA` button in the corner wipes the log in one tap, any other tap only closes the screen. Audio variation from v2 is included — <https://samz-me.github.io/slapjam3-orin/hookline-v3/>.
+**HOOKLINE v3** — adds a local run log at `hookline-v3/`: total runs per mode, best height and best Burnline time, median height and run length, death causes (tide vs spikes), and the last eight attempts. It is written to `localStorage` on the player's own device — no network request, no analytics service, nothing leaves the game. Open it from the `RUN LOG` pill in the menu or with `T`; a small `CLEAR DATA` button in the corner wipes the log in one tap, any other tap only closes the screen. Every control keeps a 44 px touch target and each row is right-aligned so the numbers stay put as they change. Audio variation from v2 is included — <https://samz-me.github.io/slapjam3-orin/hookline-v3/>.
 
 ## Local
 

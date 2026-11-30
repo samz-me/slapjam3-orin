@@ -238,7 +238,7 @@ function saveBest(v) { try { localStorage.setItem("hookline.best", String(v)); }
 /* ---------------- local run log: this device only, no network ---------------- */
 var Stats = {
 	KEY: "hook.runs.v1", MAX: 500,
-	runs: [], cur: null, open: false, toastUntil: 0,
+	runs: [], cur: null, open: false, toastUntil: 0, pressUntil: 0,
 	load: function () {
 		try {
 			var raw = localStorage.getItem(this.KEY);
@@ -306,7 +306,7 @@ function median(a) {
 	if (!a.length) return 0;
 	var b = a.slice().sort(function (x, y) { return x - y; });
 	var m = Math.floor(b.length / 2);
-	return b.length % 2 ? b[m] : Math.round((b[m - 1] + b[m]) / 2);
+	return b.length % 2 ? b[m] : Math.round((b[m - 1] + b[m]) / 2);   /* even count: mean of the middle pair */
 }
 
 
@@ -1263,6 +1263,13 @@ function modeCard(y, title, subtitle, accent, key) {
 	ctx.textAlign = 'right'; ctx.fillStyle = accent; font(23, 700); ctx.fillText(key, left + width - 25, y + 38);
 	ctx.restore();
 }
+/* one vocabulary for run outcomes: the internal cause "mist" is shown as "tide",
+   because that is what the death screen calls it and what the summary counts */
+function runOutcome(r) {
+	if (r.r === 'finish') return 'finished';
+	if (r.r === 'abandon') return 'left';
+	return r.c === 'mist' ? 'tide' : (r.c === 'spike' ? 'spike' : (r.c || 'dead'));
+}
 function clockText(ms) { return (Math.floor(ms / 10) / 100).toFixed(2) + ' s'; }
 function drawBurnHUD() {
 	const time = clockText(G.t * 1000 + 0.000001);
@@ -1325,18 +1332,46 @@ function drawMenu() {
 	ctx.fillStyle = '#9babbe'; font(24, 600);
 	modeCard(MODE_MENU.signalY, 'SIGNAL SHAFT', 'Power 3 relays · reach the surface', SIGNAL.color, 'S');
 	ctx.fillText('Hold to reel in · release to fly', W / 2, 1241);
-	ctx.textAlign = 'left'; font(23, 750); ctx.fillStyle = PAL.dim;
-	ctx.fillText('RUN LOG', 34, 85);
-	ctx.textAlign = 'right'; font(23, 750); ctx.fillStyle = Snd.muted ? PAL.weak : PAL.dim;
-	ctx.fillText(Snd.muted ? 'MUTED' : 'SOUND ON', W - 34, 85);
+	/* menu controls sit in bordered pills: a label alone does not read as a button */
+	var lp = MENU_LOG;
+	pill(lp, PAL.rope, false);
+	ctx.textAlign = 'left'; font(24, 800); ctx.fillStyle = PAL.ink;
+	ctx.fillText('RUN LOG', lp.x + 22, lp.y + lp.h / 2 + 8);
+	ctx.textAlign = 'right'; font(20, 700); ctx.fillStyle = PAL.dim;
+	ctx.fillText('T', lp.x + lp.w - 20, lp.y + lp.h / 2 + 7);
+
+	var mp = MENU_MUTE, muteInk = Snd.muted ? PAL.weak : PAL.ink;
+	pill(mp, Snd.muted ? PAL.weak : PAL.ink, Snd.muted);
+	ctx.textAlign = 'left'; font(24, 800); ctx.fillStyle = muteInk;
+	ctx.fillText(Snd.muted ? 'MUTED' : 'SOUND ON', mp.x + 22, mp.y + mp.h / 2 + 8);
+	ctx.textAlign = 'right'; font(20, 700); ctx.fillStyle = Snd.muted ? PAL.weak : PAL.dim;
+	ctx.fillText('M', mp.x + mp.w - 20, mp.y + mp.h / 2 + 7);
 	ctx.textAlign = "left";
 }
 
 
 /* ---------------- run log screen ---------------- */
 const STATS_CLEAR = { x: 392, y: 1116, w: 260, h: 88 };
-function inStatsClear(x, y) {
-	return x >= STATS_CLEAR.x && x <= STATS_CLEAR.x + STATS_CLEAR.w && y >= STATS_CLEAR.y && y <= STATS_CLEAR.y + STATS_CLEAR.h;
+const MENU_LOG = { x: 26, y: 44, w: 212, h: 84 };
+const MENU_MUTE = { x: W - 26 - 212, y: 44, w: 212, h: 84 };
+/* CSS-pixels per world unit: the canvas is scaled to fit the window */
+function uiScale() { return Math.min(window.innerWidth / W, window.innerHeight / H) || 1; }
+/* a drawn control may be small; its hit area must not be: pad to 44 CSS px */
+function hitPad(r) {
+	var need = 44 / uiScale();
+	var dx = Math.max(0, (need - r.w) / 2), dy = Math.max(0, (need - r.h) / 2);
+	return { x: r.x - dx, y: r.y - dy, w: r.w + dx * 2, h: r.h + dy * 2 };
+}
+function inRect(r, x, y) { return x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h; }
+function inStatsClear(x, y) { return inRect(hitPad(STATS_CLEAR), x, y); }
+function inMenuLog(x, y) { return inRect(hitPad(MENU_LOG), x, y); }
+function inMenuMute(x, y) { return inRect(hitPad(MENU_MUTE), x, y); }
+function pill(r, ink, active) {
+	ctx.fillStyle = active ? hexA(ink, 0.22) : "rgba(255,255,255,0.06)";
+	ctx.fillRect(r.x, r.y, r.w, r.h);
+	ctx.strokeStyle = active ? hexA(ink, 0.90) : "rgba(234,243,255,0.52)";
+	ctx.lineWidth = 2;
+	ctx.strokeRect(r.x, r.y, r.w, r.h);
 }
 function drawStats() {
 	var d = Stats.summary();
@@ -1351,13 +1386,13 @@ function drawStats() {
 
 	var y = 252, L = 84, R = W - 84;
 	function row(label, value, color, size) {
-		ctx.textAlign = 'left'; font(size || 30, 700); ctx.fillStyle = PAL.dim; ctx.fillText(label, L, y);
-		ctx.textAlign = 'right'; font(size || 30, 800); ctx.fillStyle = color || PAL.ink; ctx.fillText(String(value), R, y);
-		y += 54;
+		ctx.textAlign = 'left'; font(26, 700); ctx.fillStyle = PAL.dim; ctx.fillText(label, L, y);
+		ctx.textAlign = 'right'; font((size || 32) + 6, 800); ctx.fillStyle = color || PAL.ink; ctx.fillText(String(value), R, y);
+		y += 58;
 	}
 	row('TOTAL RUNS', d.total);
 	row('CLASSIC', d.classic + (dbg.best ? '  ·  best ' + dbg.best + ' m' : ''), PAL.rope);
-	row('BURMLINE', d.burnline + (d.burnBestMs ? '  ·  best ' + clockText(d.burnBestMs) : ''), BURNLINE.color);
+	row('BURNLINE', d.burnline + (d.burnBestMs ? '  ·  best ' + clockText(d.burnBestMs) : ''), BURNLINE.color);
 	row('SIGNAL SHAFT', d.signal + (d.signalFinishes ? '  ·  ' + d.signalFinishes + ' finished' : ''), SIGNAL.color);
 	row('MEDIAN HEIGHT', d.medianH ? d.medianH + ' m' : '—');
 	row('MEDIAN RUN', d.medianMs ? clockText(d.medianMs) : '—');
@@ -1366,27 +1401,34 @@ function drawStats() {
 	y += 26;
 	ctx.textAlign = 'left'; font(25, 800); ctx.fillStyle = PAL.ink;
 	ctx.fillText('LAST RUNS', L, y); y += 42;
-	if (!d.last.length) { ctx.fillStyle = PAL.dim; font(25, 600); ctx.fillText('no runs yet', L, y); }
+	if (!d.last.length) {
+		ctx.fillStyle = '#9babbe'; font(26, 600);
+		ctx.fillText('no runs yet — play a round and it lands here', L, y);
+	}
 	for (var i = 0; i < d.last.length; i++) {
 		var r = d.last[i];
-		var res = r.r === 'finish' ? 'finished' : (r.r === 'abandon' ? 'left' : (r.c || 'dead'));
-		ctx.fillStyle = PAL.dim; font(23, 600);
-		ctx.fillText(r.m + '  ·  ' + r.h + ' m  ·  ' + clockText(r.ms) + '  ·  ' + res, L, y);
+		ctx.fillStyle = "#9babbe"; font(23, 600);
+		ctx.fillText(r.m + '  ·  ' + r.h + ' m  ·  ' + clockText(r.ms) + '  ·  ' + runOutcome(r), L, y);
 		y += 38;
 		if (y > STATS_CLEAR.y - 40) break;
 	}
 
 	/* small, deliberate button: one tap clears, everything else closes the screen */
-	var cb = STATS_CLEAR;
-	ctx.fillStyle = "rgba(255,95,142,0.10)"; ctx.fillRect(cb.x, cb.y, cb.w, cb.h);
-	ctx.strokeStyle = PAL.weak; ctx.lineWidth = 2; ctx.strokeRect(cb.x, cb.y, cb.w, cb.h);
-	ctx.textAlign = 'center'; font(24, 800); ctx.fillStyle = PAL.weak;
+	var cb = STATS_CLEAR, pressed = Stats.pressUntil > nowMs();
+	ctx.fillStyle = pressed ? "rgba(255,95,142,0.26)" : "rgba(255,95,142,0.10)";
+	ctx.fillRect(cb.x, cb.y, cb.w, cb.h);
+	ctx.strokeStyle = pressed ? PAL.ink : PAL.weak; ctx.lineWidth = 2;
+	ctx.strokeRect(cb.x, cb.y, cb.w, cb.h);
+	ctx.textAlign = 'center'; font(24, 800); ctx.fillStyle = pressed ? PAL.ink : PAL.weak;
 	ctx.fillText('CLEAR DATA', cb.x + cb.w / 2, cb.y + cb.h / 2 + 8);
-	ctx.fillStyle = PAL.dim; font(22, 600);
+	ctx.fillStyle = '#9babbe'; font(22, 600);
 	ctx.fillText('tap anywhere else to close', W / 2, H - 46);
-	if (Stats.toastUntil > nowMs()) {
+	var toastLeft = Stats.toastUntil - nowMs();
+	if (toastLeft > 0) {
 		ctx.fillStyle = PAL.rope; font(26, 800);
+		ctx.globalAlpha = toastLeft < 350 ? toastLeft / 350 : 1;   /* soft exit, no pop */
 		ctx.fillText('RUN LOG CLEARED', W / 2, cb.y - 26);
+		ctx.globalAlpha = 1;
 	}
 	ctx.restore();
 }
@@ -1768,11 +1810,16 @@ class Hookline extends Phaser.Scene {
 			if (Stats.open) {
 				/* маленькая кнопка — единственное место, которое что-то делает с данными;
 				   любой другой тап только закрывает экран */
-				if (inStatsClear(x, y)) { Stats.clear(); Snd.blip(300, .18, 'square', .16, 120, 'statsClear'); return; }
+				if (inStatsClear(x, y)) {
+					Stats.pressUntil = nowMs() + 140;
+					Stats.clear();
+					Snd.blip(300, .18, 'square', .16, 120, 'statsClear');
+					return;
+				}
 				Stats.toggle(false); Snd.ui(); return;
 			}
-			if (G.scene === 'menu' && x < 210 && y < 150) { Audio_init(); Stats.toggle(true); Snd.ui(); return; }
-			if (G.scene === 'menu' && x > W - 110 && y < 150) {
+			if (G.scene === 'menu' && inMenuLog(x, y)) { Audio_init(); Stats.toggle(true); Snd.ui(); return; }
+			if (G.scene === 'menu' && inMenuMute(x, y)) {
 				Audio_init(); Snd.toggle(); Snd.ui();
 				return;
 			}
