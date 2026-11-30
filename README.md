@@ -19,6 +19,8 @@ Each game runs without external dependencies. SOUNDINGS loads three JPEG backgro
 
 **HOOKLINE** is hosted twice: `hookline/` is the current build (adds haptic feedback on grab, release, snap, zone and death), and `hookline-original/` is the first build kept byte-for-byte unchanged — <https://samz-me.github.io/slapjam3-orin/hookline-original/>.
 
+**HOOKLINE v2** — the Phaser 3 port at `hookline-v2/`, built from the jam upload: identical climb, but each hook, launch and death cue is re-pitched and re-levelled a few percent at random, so repeated actions stop sounding like a loop — <https://samz-me.github.io/slapjam3-orin/hookline-v2/>.
+
 ## Local
 
 Open `index.html` at the repo root for the menu, or open the `index.html` in any game folder directly. Serving over HTTP is enough — no build step.
