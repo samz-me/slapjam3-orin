@@ -1775,18 +1775,35 @@ function drawSignalOver() {
 // into a CanvasTexture to retain its gradients, paths and compositing exactly.
 const CONTROLS = new Set(['Space', 'Enter', 'ArrowUp', 'KeyW']);
 
+/* How many texture pixels one world unit needs so the canvas lands on device pixels.
+   Phaser's Scale.FIT keeps the canvas backing store at the game size, so a fixed
+   720x1280 buffer is upscaled by the browser — that is what looks soft on 4K.
+   Boot-time value; a huge window resize is handled by a reload, not a rebuild. */
+function bootArtScale() {
+	const fit = Math.min(window.innerWidth / W, window.innerHeight / H);
+	const dpr = window.devicePixelRatio || 1;
+	return Math.max(1, Math.min(2, Math.round(fit * dpr * 100) / 100));
+}
+let ART_SCALE = bootArtScale();   /* texture pixels per world unit; may step down if the device cannot keep up */
+
 class Hookline extends Phaser.Scene {
 	constructor() { super('Hookline'); }
 
 	create() {
-		const art = this.textures.createCanvas('hookline-art', W, H);
+		/* the painter keeps working in 720x1280 world units; only the buffers get bigger */
+		const art = this.textures.createCanvas('hookline-art', Math.round(W * ART_SCALE), Math.round(H * ART_SCALE));
 		ctx = art.getContext();
+		ctx.setTransform(ART_SCALE, 0, 0, ART_SCALE, 0, 0);
 		initSprites();
 		this.textures.addCanvas('hookline-vignette', SPR.vig);
-		const paint = this.add.image(0, 0, art.key).setOrigin(0);
+		const paint = this.add.image(0, 0, art.key).setOrigin(0).setDisplaySize(W, H);
+		this.paintImage = paint;
 		this.flash = this.add.rectangle(0, 0, W, H, 0xffffff).setOrigin(0).setAlpha(0);
-		const vignette = this.add.image(0, 0, 'hookline-vignette').setOrigin(0);
-		this.layers = this.add.container(0, 0, [paint, this.flash, vignette]);
+		const vignette = this.add.image(0, 0, 'hookline-vignette').setOrigin(0).setDisplaySize(W, H);
+		this.layers = this.add.container(0, 0, [paint, this.flash, vignette]).setScale(ART_SCALE);
+		this.artScale = ART_SCALE;
+		dbg.artScale = ART_SCALE;
+		dbg.canvas = [this.game.canvas.width, this.game.canvas.height];
 		loadBest();
 		G.camY = -H * 0.50;
 		loadBurnBest();
@@ -1798,15 +1815,52 @@ class Hookline extends Phaser.Scene {
 		dbg.ready = true;
 	}
 
+	/* Rebuild the painter buffer at another scale: the canvas keeps scoring 1 texture
+	   pixel per device pixel, the painter keeps drawing in 720x1280 world units. */
+	applyArtScale(scale) {
+		scale = Math.max(1, Math.round(scale * 100) / 100);
+		if (Math.abs(scale - this.artScale) < 0.02) return;
+		this.artScale = scale; ART_SCALE = scale;
+		this.scale.resize(Math.round(W * scale), Math.round(H * scale));
+		if (this.textures.exists('hookline-art')) this.textures.remove('hookline-art');
+		const art = this.textures.createCanvas('hookline-art', Math.round(W * scale), Math.round(H * scale));
+		ctx = art.getContext();
+		ctx.setTransform(scale, 0, 0, scale, 0, 0);
+		this.paintImage.setTexture('hookline-art');
+		this.paintImage.setDisplaySize(W, H);
+		this.layers.setScale(scale);
+		dbg.artScale = scale;
+		dbg.canvas = [this.game.canvas.width, this.game.canvas.height];
+	}
+
+	/* quality governor: sharp by default, one step down only if the frames really fall */
+	governQuality(dt) {
+		this.qAcc = (this.qAcc || 0) + dt;
+		this.qFrames = (this.qFrames || 0) + 1;
+		if (this.qAcc < 2) return;
+		const fps = this.qFrames / this.qAcc;
+		this.qAcc = 0; this.qFrames = 0;
+		/* two slow windows in a row, so a single hitch or a background tab never drops quality */
+		this.qSlow = fps < 40 ? (this.qSlow || 0) + 1 : 0;
+		if (this.qSlow >= 2 && this.artScale > 1.02 && (this.qSteps || 0) < 2) {
+			this.qSteps = (this.qSteps || 0) + 1;
+			this.qSlow = 0;
+			dbg.qualityDrop = { fps: Math.round(fps), from: this.artScale };
+			this.applyArtScale(this.artScale - 0.34);
+		}
+	}
+
 	bindControls() {
 		const keys = this.input.keyboard;
 		keys.addCapture([Phaser.Input.Keyboard.KeyCodes.SPACE, Phaser.Input.Keyboard.KeyCodes.ENTER,
 			Phaser.Input.Keyboard.KeyCodes.UP, Phaser.Input.Keyboard.KeyCodes.W]);
 		this.active = null;
 		this.input.on('pointerdown', pointer => {
-			const { x, y } = pointer;
+			/* pointer arrives in canvas pixels; the painter and all hit tests work in world units */
+			const x = pointer.x / this.artScale, y = pointer.y / this.artScale;
 			if (x < 0 || x > W || y < 0 || y > H || (pointer.event.type === 'mousedown' && pointer.button !== 0)) return;
 			dbg.world = { x: Math.round(x), y: Math.round(y) };
+			dbg.canvasPointer = { x: Math.round(pointer.x), y: Math.round(pointer.y) };
 			if (Stats.open) {
 				/* маленькая кнопка — единственное место, которое что-то делает с данными;
 				   любой другой тап только закрывает экран */
@@ -1899,6 +1953,7 @@ class Hookline extends Phaser.Scene {
 			perf.fpsAcc = 0; perf.fpsFrames = 0;
 		}
 		frame(dt);
+		this.governQuality(dt);
 		dbg.audioState = Snd.ctx?.state ?? 'idle';
 		this.paint();
 	}
@@ -1907,8 +1962,8 @@ class Hookline extends Phaser.Scene {
 new Phaser.Game({
 	type: Phaser.CANVAS,
 	parent: 'game',
-	width: W,
-	height: H,
+	width: Math.round(W * ART_SCALE),
+	height: Math.round(H * ART_SCALE),
 	backgroundColor: '#04060b',
 	banner: false,
 	audio: { noAudio: true }, // Original synthesized cues and mute use Web Audio.
