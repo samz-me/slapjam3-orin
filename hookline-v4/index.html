@@ -1251,10 +1251,9 @@ function drawHUD() {
 		if (G.t < G.upperNoticeUntil) {
 			ctx.save(); ctx.textAlign = 'center';
 			ctx.globalAlpha = Math.min(1, (G.upperNoticeUntil - G.t) * 2);
-			/* sits below the in-run EXIT pill (which ends at y 272) */
-			ctx.fillStyle = '#271727'; ctx.fillRect(101, 286, 518, 72);
+			ctx.fillStyle = '#271727'; ctx.fillRect(101, 164, 518, 72);
 			ctx.fillStyle = biome.accent; font(35, 830);
-			ctx.fillText('LEVEL ' + level + ' · ' + biome.name, W / 2, 334, 490);
+			ctx.fillText('LEVEL ' + level + ' · ' + biome.name, W / 2, 212, 490);
 			ctx.restore();
 		}
 	}
@@ -1391,8 +1390,6 @@ const STATS_HAPTIC = { x: 368, y: 1012, w: 284, h: 76 };
 const STATS_CLEAR = { x: 230, y: 1116, w: 260, h: 88 };
 const MENU_LOG = { x: 26, y: 44, w: 212, h: 84 };
 const MENU_MUTE = { x: W - 26 - 212, y: 44, w: 212, h: 84 };
-/* the only way out of a live run without dying used to be the Esc key */
-const RUN_EXIT = { x: W - 26 - 152, y: 196, w: 152, h: 76 };
 /* CSS-pixels per world unit: the canvas is scaled to fit the window */
 function uiScale() { return Math.min(window.innerWidth / W, window.innerHeight / H) || 1; }
 /* a drawn control may be small; its hit area must not be: pad to 44 CSS px */
@@ -1407,7 +1404,6 @@ function inStatsSound(x, y) { return inRect(hitPad(STATS_SOUND), x, y); }
 function inStatsHaptic(x, y) { return inRect(hitPad(STATS_HAPTIC), x, y); }
 function inMenuLog(x, y) { return inRect(hitPad(MENU_LOG), x, y); }
 function inMenuMute(x, y) { return inRect(hitPad(MENU_MUTE), x, y); }
-function inRunExit(x, y) { return inRect(hitPad(RUN_EXIT), x, y); }
 function pill(r, ink, active) {
 	ctx.fillStyle = active ? hexA(ink, 0.22) : "rgba(255,255,255,0.06)";
 	ctx.fillRect(r.x, r.y, r.w, r.h);
@@ -1427,18 +1423,7 @@ function togglePill(r, label, value, on, accent) {
 	ctx.textAlign = 'right'; font(22, 800); ctx.fillStyle = on ? accent : PAL.dim;
 	ctx.fillText(value, r.x + r.w - 22, r.y + r.h / 2 + 8);
 }
-/* in-run exit: the corner control that a touch player was missing */
-function drawRunExit() {
-	var r = RUN_EXIT;
-	ctx.save();
-	ctx.fillStyle = "rgba(8,14,24,0.74)";
-	ctx.fillRect(r.x, r.y, r.w, r.h);
-	ctx.strokeStyle = "rgba(234,243,255,0.42)"; ctx.lineWidth = 2;
-	ctx.strokeRect(r.x, r.y, r.w, r.h);
-	ctx.textAlign = 'center'; ctx.fillStyle = PAL.dim; font(23, 800);
-	ctx.fillText('EXIT', r.x + r.w / 2, r.y + r.h / 2 + 8);
-	ctx.restore();
-}
+
 function drawStats() {
 	var d = Stats.summary();
 	ctx.save();
@@ -1589,7 +1574,7 @@ function drawFrame() {
 
 		drawDanger();
 		drawMist();
-		if (G.scene === "play") { drawHUD(); drawRunExit(); }
+		if (G.scene === "play") drawHUD();
 
 		if (G.scene === "over") drawOver();
 	}
@@ -1953,7 +1938,6 @@ class Hookline extends Phaser.Scene {
 				if (inStatsHaptic(x, y)) { Hapt.toggle(); Stats.publish(); return; }
 				Stats.toggle(false); Snd.ui(); return;
 			}
-			if (G.scene === 'play' && inRunExit(x, y)) { this.back(); return; }
 			if (G.scene === 'menu' && inMenuLog(x, y)) { Audio_init(); Stats.toggle(true); Snd.ui(); return; }
 			if (G.scene === 'menu' && inMenuMute(x, y)) {
 				Audio_init(); Snd.toggle(); Snd.ui();
