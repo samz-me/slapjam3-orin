@@ -1907,8 +1907,11 @@ class Hookline extends Phaser.Scene {
 		if (this.qAcc < 2) return;
 		const fps = this.qFrames / this.qAcc;
 		this.qAcc = 0; this.qFrames = 0;
-		if (fps < 42 && this.artScale > 1.02 && (this.qSteps || 0) < 2) {
+		/* two slow windows in a row, so a single hitch or a background tab never drops quality */
+		this.qSlow = fps < 40 ? (this.qSlow || 0) + 1 : 0;
+		if (this.qSlow >= 2 && this.artScale > 1.02 && (this.qSteps || 0) < 2) {
 			this.qSteps = (this.qSteps || 0) + 1;
+			this.qSlow = 0;
 			dbg.qualityDrop = { fps: Math.round(fps), from: this.artScale };
 			this.applyArtScale(this.artScale - 0.34);
 		}
