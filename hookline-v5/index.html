@@ -221,23 +221,20 @@ var CFG = {
 	weakHold: 0.62
 };
 
-/* ---------------- HARD: the same climb, but the tide pulses every ~3 s ----------------
-   The idea is that three seconds is the whole planning horizon: you get one anchor,
-   maybe two, before the next pulse eats the height you just bought. Nothing is
-   removed from Classic — the shaft, the anchors and the rules are identical; the
-   clock, the reach and the safety net are what change. */
+/* ---------------- HARD: Classic's tempo, a much meaner shaft ----------------
+   The climb itself is untouched: same gaps, same grab reach, same release pop,
+   same tide clock as Classic. What changes is what is in the shaft — mines that
+   pull you in and refuse to bring you all the way, saws sliding on the walls and
+   spikes falling from above. Every one of them is avoided with the same single
+   button, by choosing when to let go and what to grab. */
 var HARD = {
-	gapScale: 1.34,          /* anchors sit farther apart */
-	grab: 540,               /* shorter grab range: standing still is not an option */
-	minLaunch: 380,          /* the "late release still lifts you" net is much weaker */
-	pullScale: 0.92,         /* the winch is a little weaker */
-	weakEvery: 3,            /* every third anchor is cracked, from the first metre */
-	driftEvery: 2, driftAmp: 1.7,
-	spikeZone: 3, spikeChance: 0.85,
-	tideBase: 1.7,           /* passive creep between pulses */
-	pulseFirst: 4.0,         /* a short grace, then the rhythm starts */
-	pulseGap: [2.9, 3.5],    /* every 3 seconds, give or take */
-	pulseRate: 320, pulseTime: 0.9, pulseWarn: 1.0
+	mineEvery: 4,            /* every fourth anchor is a spike mine instead */
+	sawEvery: 3,             /* a sliding saw appears with every third anchor */
+	dripEvery: 3,            /* a falling spike follows every third anchor */
+	wallSpikeChance: 0.45,
+	mine: { standoff: 165, fuse: 1.15, drift: 96, speed: 0.85, r: 22 },
+	saw: { w: 26, h: 120, speed: 90, span: 300 },
+	drip: { warn: 1.1, accel: 1600, r: 14 }
 };
 function hardOn() { return G.mode === 'hard'; }
 function classicLike() { return G.mode === 'classic' || G.mode === 'hard'; }
@@ -428,7 +425,7 @@ function currentClassicStage() {
 function addHook() {
 	var zone = G.zone;
 	var hd = hardOn();
-	var gap = (330 - Math.min(80, (zone - 1) * 12)) * (hd ? HARD.gapScale : 1) + rnd(-20, 40);
+	var gap = 330 - Math.min(80, (zone - 1) * 12) + rnd(-20, 40);
 	var side = (G.hookI % 2 === 0) ? 1 : -1;
 	var baseX = 360 + side * rnd(150, 215);
 	// Select by spawn altitude, not the camera or score: advance generation
@@ -439,36 +436,58 @@ function addHook() {
 		const n = G.hookI % biome.x.length;
 		const seamY = -(CLASSIC_FIRST_STAGE + (stage - 1) * CLASSIC_STAGE_STEP) * CFG.meterPx;
 		baseX = biome.x[n];
-		gap = Math.max(biome.gaps[n] * (hd ? HARD.gapScale : 1), G.genY - seamY);
+		gap = Math.max(biome.gaps[n], G.genY - seamY);
 	}
+	var isMine = hd && G.hookI % HARD.mineEvery === 3;
 	var h = {
 		x: clamp(baseX, 140, W - 140),
 		y: G.genY - gap,
-		r: 20,
-		baseX: 0, pull: CFG.pull * (hd ? HARD.pullScale : 1),
+		r: isMine ? HARD.mine.r : 20,
+		kind: isMine ? 'mine' : 'hook',
+		baseX: 0, pull: CFG.pull,
 		zone: zone,
 		drift: 0, phase: Math.random() * 6.28, dspeed: 0,
 		weak: false, holdT: 0, broken: false, pulse: Math.random() * 6.28
 	};
 	h.baseX = h.x;
-	if (hd) {
-		/* hard mode front-loads what Classic only introduces from zone 2–4 */
-		if (G.hookI % HARD.driftEvery === 1) { h.drift = rnd(52, 86) * HARD.driftAmp; h.dspeed = rnd(0.9, 1.4); }
-		if (G.hookI % HARD.weakEvery === 2) { h.weak = true; h.pull = CFG.pull * 1.55; }
-	} else {
-		if (zone >= 2 && G.hookI % 3 === 2) { h.drift = rnd(52, 86); h.dspeed = rnd(0.7, 1.15); }
-		if (zone >= 3 && G.hookI % 4 === 1) { h.weak = true; h.pull = CFG.pull * 1.55; }
+	if (zone >= 2 && G.hookI % 3 === 2) { h.drift = rnd(52, 86); h.dspeed = rnd(0.7, 1.15); }
+	if (zone >= 3 && G.hookI % 4 === 1) { h.weak = true; h.pull = CFG.pull * 1.55; }
+	if (isMine) {
+		/* the mine is an anchor that drifts and never closes the last metres */
+		h.drift = HARD.mine.drift; h.dspeed = HARD.mine.speed;
+		h.weak = false; h.holdT = 0;
 	}
 	G.genY = h.y;
 	G.hooks.push(h);
 
-	/* wall spikes appear from zone 3, on the opposite wall, telegraphed by color */
-	if (zone >= (hd ? HARD.spikeZone : 4) && G.hookI % 2 === 1 && Math.random() < (hd ? HARD.spikeChance : 0.7)) {
+	/* static wall spikes: the classic hazard, kept as the base layer of Hard */
+	if (zone >= 4 && G.hookI % 2 === 1 && Math.random() < (hd ? HARD.wallSpikeChance : 0.7)) {
 		var left = (h.x > 360);
 		G.spikes.push({
-			left: left, y: h.y + rnd(40, 120),
-			h: 96, depth: hd ? 44 : 38, w: 58
+			kind: 'wall', left: left, y: h.y + rnd(40, 120),
+			h: 96, depth: 38, w: 58
 		});
+	}
+	if (hd) {
+		/* sliding saw on the wall opposite the anchor, below it: it closes the way
+		   back rather than camping the spot you are climbing to */
+		if (zone >= 2 && G.hookI % HARD.sawEvery === 1) {
+			var sawLeft = h.x > 360;
+			var y0 = h.y + rnd(160, 300);
+			G.spikes.push({
+				kind: 'saw', left: sawLeft, y: y0, y0: y0, y1: y0 - HARD.saw.span,
+				dir: -1, w: HARD.saw.w, h: HARD.saw.h
+			});
+		}
+		/* falling spike: telegraphed for 0.8 s, then it drops. It never falls on
+		   the anchor you are hanging from, so the dodge is a choice, not a coin flip */
+		if (zone >= 2 && G.hookI % HARD.dripEvery === 2) {
+			var side = Math.random() < 0.5 ? -1 : 1;
+			G.spikes.push({
+				kind: 'drip', x: clamp(h.x + side * rnd(150, 260), 150, W - 150),
+				y: h.y - rnd(260, 420), vy: 0, warnT: HARD.drip.warn, active: false
+			});
+		}
 	}
 	G.hookI++;
 }
@@ -494,7 +513,7 @@ function startRun(mode = G.mode || 'classic', resume = false) {
 	G.height = 0; G.maxHeight = 0; G.zone = 1; G.banner = 0;
 	G.cool = 0; G.miss = 0; G.rush = 0; G.pending = false;
 	G.hint = 1; G.over = 0; G.newBest = false; G.retryArmed = false;
-	G.surge.next = mode === 'hard' ? HARD.pulseFirst : (mode === 'classic' ? 20 : Infinity); G.surge.active = 0; G.surge.warn = 0; G.surge.n = 0;
+	G.surge.next = mode === 'classic' || mode === 'hard' ? 20 : Infinity; G.surge.active = 0; G.surge.warn = 0; G.surge.n = 0;
 	dbg.score = 0;
 	fx.clear();
 	if (mode === 'signal') { startSignal(resume); return; }
@@ -514,7 +533,7 @@ function startRun(mode = G.mode || 'classic', resume = false) {
 /* ---------------- targeting ---------------- */
 function findTarget() {
 	var best = null, bd = 1e9;
-	var reach = hardOn() ? HARD.grab : CFG.grabRange;
+	var reach = CFG.grabRange;
 	for (var i = 0; i < G.hooks.length; i++) {
 		var h = G.hooks[i];
 		if (h.broken || (G.mode === 'signal' && !signalHookAllowed(h))) continue;
@@ -552,12 +571,20 @@ function detach(silent) {
 		fx.ring(h.x, h.y, BURNLINE.color, 24, 68);
 		fx.burst(h.x, h.y, 9, BURNLINE.color, 235);
 	}
+	if (h.kind === 'mine') {
+		/* a mine is a one-shot yank: releasing it spends it, so you cannot
+		   ping-pong on the same mine and the pull always pushes you upward */
+		h.broken = true;
+		fx.ring(h.x, h.y, PAL.spike, 20, 78);
+		fx.burst(h.x, h.y, 10, PAL.spike, 240);
+		Snd.blip(180, 0.12, "square", 0.14, 90, "mineSpent");
+	}
 	var sp = Math.sqrt(G.p.vx * G.p.vx + G.p.vy * G.p.vy);
 	var boost = (G.p.vy < -180) ? 1.12 : 1.02;   /* reward letting go while rising */
 	G.p.vx *= boost; G.p.vy *= boost;
 	/* the rope snaps you free: even a late release lifts, so a mis-timed let-go
 	   costs height instead of ending the run */
-	if (G.p.vy > -(hardOn() ? HARD.minLaunch : CFG.minLaunch)) G.p.vy = -(hardOn() ? HARD.minLaunch : CFG.minLaunch);
+	if (G.p.vy > -CFG.minLaunch) G.p.vy = -CFG.minLaunch;
 	if (!silent) {
 		Snd.launch(); Hapt.letGo();
 		fx.ring(G.p.x, G.p.y, PAL.halo, 20, 90);
@@ -638,6 +665,7 @@ function stepPhysics(dt) {
 		G.rope.ramp = Math.min(1, G.rope.ramp + CFG.rampSpeed * dt);
 		var dxw = hk.x - p.x, dyw = hk.y - p.y;
 		var dw = Math.sqrt(dxw * dxw + dyw * dyw) || 1;
+		var isMine = hk.kind === 'mine';
 		var acc = (hk.pull || CFG.pull) * G.rope.ramp;
 		p.vx += (dxw / dw) * acc * dt;
 		p.vy += (dyw / dw) * acc * dt;
@@ -646,7 +674,11 @@ function stepPhysics(dt) {
 		var wd = Math.exp(-CFG.winchDamp * dt);
 		p.vx *= wd; p.vy *= wd;
 		G.rope.L = dw;
-		if (hk.weak) {
+		if (isMine) {
+			/* the whole reward of a mine is the long pull; the fuse is the price */
+			hk.holdT += dt;
+			if (hk.holdT > HARD.mine.fuse) mineBoom(hk);
+		} else if (hk.weak) {
 			/* the fuse measures time spent hanging on the hook, not flight time:
 			   a far grab used to burn most of the 0.62 s window just reeling in,
 			   so a distant weak hook was a guaranteed CRACKED */
@@ -657,6 +689,22 @@ function stepPhysics(dt) {
 
 	p.x += p.vx * dt;
 	p.y += p.vy * dt;
+
+	/* a spike mine is a hard limit, not a spring: the rope will not bring you
+	   closer than the standoff, so the last stretch is always a jump */
+	if (G.rope.on && G.held && G.rope.hook && G.rope.hook.kind === 'mine') {
+		var mh = G.rope.hook;
+		var mdx = mh.x - p.x, mdy = mh.y - p.y;
+		var md = Math.sqrt(mdx * mdx + mdy * mdy) || 1;
+		if (md < HARD.mine.standoff) {
+			var out = HARD.mine.standoff - md;
+			p.x -= (mdx / md) * out;
+			p.y -= (mdy / md) * out;
+			var into = (p.vx * mdx + p.vy * mdy) / md;    /* positive: still flying at the mine */
+			if (into > 0) { p.vx -= (mdx / md) * into; p.vy -= (mdy / md) * into; }
+			G.rope.L = HARD.mine.standoff;
+		}
+	}
 
 	var k = Math.pow(1 - CFG.drag, dt);
 	p.vx *= k; p.vy *= k;
@@ -671,6 +719,21 @@ function stepPhysics(dt) {
 function spikeHit(p) {
 	for (var i = 0; i < G.spikes.length; i++) {
 		var s = G.spikes[i];
+		if (s.kind === 'drip') {
+			if (!s.active) continue;
+			var dr = HARD.drip.r + CFG.pr * 0.6;
+			var ddx = p.x - s.x, ddy = p.y - s.y;
+			if (ddx * ddx + ddy * ddy < dr * dr) return s;
+			continue;
+		}
+		if (s.kind === 'saw') {
+			var sw = s.left ? CFG.wallL : CFG.wallR - s.w;
+			var snx = clamp(p.x, sw, sw + s.w);
+			var sny = clamp(p.y, s.y - s.h / 2, s.y + s.h / 2);
+			var sdx = p.x - snx, sdy = p.y - sny;
+			if (sdx * sdx + sdy * sdy < (CFG.pr * 0.82) * (CFG.pr * 0.82)) return s;
+			continue;
+		}
 		var cx = s.left ? (CFG.wallL + s.depth) : (CFG.wallR - s.depth);
 		var nx = clamp(p.x, s.left ? CFG.wallL : (CFG.wallR - s.depth), s.left ? (CFG.wallL + s.depth) : CFG.wallR);
 		var ny = clamp(p.y, s.y - s.h / 2, s.y + s.h / 2);
@@ -678,6 +741,17 @@ function spikeHit(p) {
 		if (dx * dx + dy * dy < (CFG.pr * 0.82) * (CFG.pr * 0.82)) return s;
 	}
 	return null;
+}
+
+/* a spike mine that has been held past its fuse */
+function mineBoom(h) {
+	h.broken = true;
+	fx.flash = 0.85; fx.shakeIt(26);
+	fx.burst(h.x, h.y, 24, PAL.spike, 430);
+	fx.text(h.x, h.y - 60, "BOOM", PAL.spike, 44);
+	Snd.snap(); Hapt.snap();
+	G.rope.on = false; G.rope.hook = null;
+	die('spike');
 }
 
 function die(reason) {
@@ -757,8 +831,27 @@ function updatePlay(dt) {
 	if (camTarget < G.camY) G.camY += (camTarget - G.camY) * Math.min(1, dt * 7);
 	G.tideS += (camBefore - G.camY);
 	if (G.tideS > H * 1.02) G.tideS = H * 1.02;
-	G.tideS -= (G.mode === 'signal' ? 24 + 14 * G.signal.completed
-		: (8 + Math.min(24, G.height * 0.16)) * (hardOn() ? HARD.tideBase : 1)) * dt;
+	G.tideS -= (G.mode === 'signal' ? 24 + 14 * G.signal.completed : 8 + Math.min(24, G.height * 0.16)) * dt;
+
+	/* hazards: saws slide, spikes fall. Classic has neither. */
+	if (hardOn()) {
+		for (i = G.spikes.length - 1; i >= 0; i--) {
+			var hz = G.spikes[i];
+			if (hz.kind === 'saw') {
+				hz.y += hz.dir * HARD.saw.speed * dt;
+				if (hz.y < hz.y1) { hz.y = hz.y1; hz.dir = 1; }
+				else if (hz.y > hz.y0) { hz.y = hz.y0; hz.dir = -1; }
+			} else if (hz.kind === 'drip') {
+				if (!hz.active) {
+					hz.warnT -= dt;
+					if (hz.warnT <= 0) hz.active = true;
+				} else {
+					hz.vy += HARD.drip.accel * dt;
+					hz.y += hz.vy * dt;
+				}
+			}
+		}
+	}
 
 	G.surge.next -= dt;
 	if (G.surge.warn > 0) G.surge.warn -= dt;
@@ -766,35 +859,21 @@ function updatePlay(dt) {
 		G.surge.active -= dt;
 		G.tideS -= (G.surge.rate || 230) * dt;
 	}
-	var warnLead = hardOn() ? HARD.pulseWarn : 1.3;
+	var warnLead = 1.3;
 	if (G.surge.active <= 0 && G.surge.next <= warnLead && G.surge.warn <= 0 && G.height > 12) {
 		G.surge.warn = warnLead;
 		Snd.blip(96, 0.5, "sine", 0.22, 60, "surgeWarn");
 	}
 	if (G.surge.next <= 0) {
-		if (hardOn()) {
-			/* one pulse per ~3 s: short, sharp, and it always costs more than the anchor you just took.
-			   Deep in the shaft the pulse gets a little faster and the gap a little shorter, so a
-			   lucky start does not turn into a free climb. */
-			var late = clamp(G.height / 450, 0, 1);
-			G.surge.active = HARD.pulseTime;
-			G.surge.rate = HARD.pulseRate + 160 * late;
-			G.surge.n++;
-			G.surge.next = (HARD.pulseGap[0] + Math.random() * (HARD.pulseGap[1] - HARD.pulseGap[0])) * (1 - 0.12 * clamp(G.height / 600, 0, 1));
-			G.surge.warn = 0;
-			Snd.blip(78, 0.6, "sawtooth", 0.22, 46, "hardPulse");
-			fx.shakeIt(13);
-		} else {
-			/* late-game step: the same surge, but faster and longer once you are deep */
-			G.surge.late = clamp(G.height / 600, 0, 1);
-			G.surge.active = 2.0 + 0.4 * G.surge.late;
-			G.surge.rate = 230 + 80 * G.surge.late;
-			G.surge.n++;
-			G.surge.next = Math.max(12, 19 - G.height * 0.012) + Math.random() * 3;
-			G.surge.warn = 0;
-			Snd.blip(70, 0.7, "sawtooth", 0.20, 44, "surge");
-			fx.shakeIt(9);
-		}
+		/* late-game step: the same surge, but faster and longer once you are deep */
+		G.surge.late = clamp(G.height / 600, 0, 1);
+		G.surge.active = 2.0 + 0.4 * G.surge.late;
+		G.surge.rate = 230 + 80 * G.surge.late;
+		G.surge.n++;
+		G.surge.next = Math.max(12, 19 - G.height * 0.012) + Math.random() * 3;
+		G.surge.warn = 0;
+		Snd.blip(70, 0.7, "sawtooth", 0.20, 44, "surge");
+		fx.shakeIt(9);
 	}
 	if (G.p.y - G.camY + CFG.pr * 0.4 > G.tideS) die("mist");
 
@@ -966,6 +1045,7 @@ function drawHooks() {
 		var sy = h.y - G.camY;
 		if (sy < -160 || sy > H + 160) continue;
 		if (G.mode === 'signal' && drawSignalAnchor(h, sy)) continue;
+		if (h.kind === 'mine') { drawMine(h, sy, target); continue; }
 		if (h.burned) {
 			ctx.strokeStyle = hexA(BURNLINE.color, 0.48); ctx.lineWidth = 4;
 			ctx.beginPath(); ctx.moveTo(h.x - 13, sy - 13); ctx.lineTo(h.x + 13, sy + 13);
@@ -1088,7 +1168,9 @@ function drawSpikes() {
 	for (var i = 0; i < G.spikes.length; i++) {
 		var s = G.spikes[i];
 		var sy = s.y - G.camY;
-		if (sy < -160 || sy > H + 160) continue;
+		if (sy < -200 || sy > H + 200) continue;
+		if (s.kind === 'saw') { drawSaw(s, sy); continue; }
+		if (s.kind === 'drip') { drawDrip(s, sy); continue; }
 		var half = s.h / 2;
 		var n = 5, j;
 		var px0 = s.left ? CFG.wallL : CFG.wallR;
@@ -1110,6 +1192,114 @@ function drawSpikes() {
 		}
 		ctx.restore();
 	}
+}
+
+/* ---------------- draw: hard-mode hazards ---------------- */
+function drawMine(h, sy, target) {
+	var pulse = 0.5 + 0.5 * Math.sin(h.pulse * 1.6);
+	var r = h.r + pulse * 2;
+	var held = G.rope.hook === h && G.held;
+	var fuse = clamp(h.holdT / HARD.mine.fuse, 0, 1);
+	ctx.save();
+	ctx.globalAlpha = h.broken ? 0.2 : 1;
+	ctx.drawImage(SPR.glow.pink, h.x - 74, sy - 74, 148, 148);
+
+	/* spikes on a ring: reads as a hazard, not as a hook */
+	ctx.fillStyle = PAL.spike;
+	for (var i = 0; i < 8; i++) {
+		var a = h.pulse * 0.5 + i * Math.PI / 4;
+		var x0 = h.x + Math.cos(a) * (r + 1), y0 = sy + Math.sin(a) * (r + 1);
+		var x1 = h.x + Math.cos(a) * (r + 15), y1 = sy + Math.sin(a) * (r + 15);
+		ctx.beginPath();
+		ctx.moveTo(x0 + Math.cos(a + 1.25) * 5, y0 + Math.sin(a + 1.25) * 5);
+		ctx.lineTo(x1, y1);
+		ctx.lineTo(x0 + Math.cos(a - 1.25) * 5, y0 + Math.sin(a - 1.25) * 5);
+		ctx.closePath(); ctx.fill();
+	}
+	ctx.fillStyle = '#2a0d18';
+	ctx.beginPath(); ctx.arc(h.x, sy, r + 1, 0, 7); ctx.fill();
+	ctx.strokeStyle = PAL.spike; ctx.lineWidth = 3;
+	ctx.beginPath(); ctx.arc(h.x, sy, r + 1, 0, 7); ctx.stroke();
+	ctx.fillStyle = fuse > 0.55 ? '#ffffff' : PAL.spike;
+	ctx.beginPath(); ctx.arc(h.x, sy, 5 + pulse * 2, 0, 7); ctx.fill();
+
+	if (held) {
+		/* the fuse: the longer you hold, the closer to the last third */
+		ctx.strokeStyle = fuse > 0.6 ? '#ffffff' : hexA(PAL.spike, 0.92);
+		ctx.lineWidth = 6;
+		ctx.beginPath(); ctx.arc(h.x, sy, r + 26, -1.57, -1.57 + fuse * 6.2832); ctx.stroke();
+		ctx.textAlign = 'center'; font(23, 800);
+		ctx.fillStyle = fuse > 0.6 ? '#ffffff' : PAL.spike;
+		ctx.fillText('LET GO', h.x, sy - h.r - 44);
+	} else if (target === h) {
+		ctx.strokeStyle = hexA(PAL.spike, 0.55); ctx.lineWidth = 3;
+		ctx.beginPath(); ctx.arc(h.x, sy, r + 24, 0, 7); ctx.stroke();
+	}
+	if (held || target === h) {
+		/* standoff ring: the closest the winch will bring you */
+		ctx.strokeStyle = hexA('#ffffff', 0.18);
+		ctx.setLineDash([6, 11]); ctx.lineWidth = 2;
+		ctx.beginPath(); ctx.arc(h.x, sy, HARD.mine.standoff, 0, 7); ctx.stroke();
+		ctx.setLineDash([]);
+	}
+	ctx.restore();
+}
+
+function drawSaw(s, sy) {
+	var x0 = s.left ? CFG.wallL : CFG.wallR - s.w;
+	var teeth = Math.max(3, Math.round(s.h / 24));
+	ctx.save();
+	ctx.drawImage(SPR.glow.pink, x0 + s.w / 2 - 70, sy - 90, 140, 180);
+	/* travel line so the swing is readable before it arrives */
+	ctx.strokeStyle = hexA(PAL.spike, 0.30); ctx.lineWidth = 2;
+	ctx.setLineDash([7, 12]);
+	ctx.beginPath();
+	ctx.moveTo(x0 + s.w / 2, s.y0 - G.camY);
+	ctx.lineTo(x0 + s.w / 2, s.y1 - G.camY);
+	ctx.stroke(); ctx.setLineDash([]);
+
+	ctx.fillStyle = '#2b1620';
+	ctx.fillRect(x0, sy - s.h / 2, s.w, s.h);
+	ctx.strokeStyle = PAL.spike; ctx.lineWidth = 3;
+	ctx.strokeRect(x0, sy - s.h / 2, s.w, s.h);
+	ctx.fillStyle = PAL.spike;
+	for (var i = 0; i < teeth; i++) {
+		var ty = sy - s.h / 2 + (s.h / teeth) * i;
+		var mid = ty + s.h / teeth / 2;
+		ctx.beginPath();
+		ctx.moveTo(s.left ? x0 + s.w : x0, ty);
+		ctx.lineTo(s.left ? x0 + s.w + 15 : x0 - 15, mid);
+		ctx.lineTo(s.left ? x0 + s.w : x0, ty + s.h / teeth);
+		ctx.closePath(); ctx.fill();
+	}
+	ctx.restore();
+}
+
+function drawDrip(s, sy) {
+	ctx.save();
+	if (!s.active) {
+		/* telegraph: a dashed fall line, a blinking danger ring and the spike itself,
+		   dimmed, so the player sees what is about to drop and where */
+		var a = 0.4 + 0.45 * Math.abs(Math.sin(performance.now() / 90));
+		ctx.strokeStyle = hexA(PAL.spike, a); ctx.lineWidth = 3;
+		ctx.setLineDash([14, 9]);
+		ctx.beginPath(); ctx.moveTo(s.x, sy - 240); ctx.lineTo(s.x, sy - 26); ctx.stroke();
+		ctx.setLineDash([]);
+		ctx.strokeStyle = hexA(PAL.spike, 0.5); ctx.lineWidth = 2;
+		ctx.beginPath(); ctx.arc(s.x, sy, 26, 0, 7); ctx.stroke();
+		ctx.fillStyle = hexA(PAL.spike, 0.35 + 0.5 * a);
+		ctx.beginPath();
+		ctx.moveTo(s.x - 10, sy - 16); ctx.lineTo(s.x + 10, sy - 16); ctx.lineTo(s.x, sy + 17);
+		ctx.closePath(); ctx.fill();
+	} else {
+		ctx.drawImage(SPR.glow.pink, s.x - 30, sy - 30, 60, 60);
+		ctx.fillStyle = '#ffffff';
+		ctx.beginPath();
+		ctx.moveTo(s.x - 10, sy - 16); ctx.lineTo(s.x + 10, sy - 16); ctx.lineTo(s.x, sy + 17);
+		ctx.closePath(); ctx.fill();
+		ctx.strokeStyle = PAL.spike; ctx.lineWidth = 3; ctx.stroke();
+	}
+	ctx.restore();
 }
 
 /* ---------------- draw: player + rope ---------------- */
@@ -1262,7 +1452,7 @@ function drawMist() {
 		ctx.textAlign = "center";
 		ctx.fillStyle = "rgba(255,120,150," + wa + ")";
 		font(34, 800);
-		ctx.fillText(hardOn() ? "TIDE PULSE" : "TIDE SURGE", W / 2, Math.max(60, top - 34));
+		ctx.fillText(hardOn() ? 'HARD MODE' : "TIDE SURGE", W / 2, Math.max(60, top - 34));
 		ctx.textAlign = "left";
 	}
 
@@ -1299,14 +1489,12 @@ function drawHUD() {
 	ctx.textAlign = "right";
 	ctx.fillStyle = PAL.dim; font(24, 600);
 	ctx.fillText("BEST " + bestValue(G.mode), W - 34, 56);
-	/* hard mode shows its own clock: the next pulse is the only plan you get */
 	if (hardOn()) {
-		var pulseLeft = Math.max(0, G.surge.next);
 		ctx.textAlign = "left";
 		ctx.fillStyle = PAL.spike; font(22, 800);
 		ctx.fillText('HARD', 34, 120);
-		ctx.fillStyle = G.surge.warn > 0 ? PAL.ink : PAL.dim; font(20, 700);
-		ctx.fillText(G.surge.active > 0 ? 'PULSE' : ('PULSE ' + pulseLeft.toFixed(1) + 's'), 34, 148);
+		ctx.fillStyle = PAL.dim; font(20, 700);
+		ctx.fillText('MINES · SAWS · DRIPS', 34, 148);
 	}
 	const stage = currentClassicStage();
 	if (stage) {
@@ -1430,7 +1618,7 @@ function drawMenu() {
 	modeCard(MODE_MENU.classicY, 'CLASSIC', 'Endless climb · height record', PAL.rope, 'SPACE');
 	modeCard(MODE_MENU.burnY, 'BURNLINE', '120 m sprint · each hook works once', BURNLINE.color, 'B');
 	modeCard(MODE_MENU.signalY, 'SIGNAL SHAFT', 'Power 3 relays · reach the surface', SIGNAL.color, 'S');
-	modeCard(MODE_MENU.hardY, 'HARD', 'Same climb · a tide pulse every 3 s', PAL.spike, 'X');
+	modeCard(MODE_MENU.hardY, 'HARD', 'Classic · mines, saws, falling spikes', PAL.spike, 'X');
 	ctx.fillStyle = '#9babbe'; font(24, 600);
 	ctx.fillText('Hold to reel in · release to fly', W / 2, 1200);
 	/* menu controls sit in bordered pills: a label alone does not read as a button */
@@ -1568,7 +1756,9 @@ function drawOver() {
 	ctx.fillText(why, W / 2, H * 0.335);
 	ctx.fillStyle = PAL.ink; font(27, 700);
 	ctx.globalAlpha = 0.85;
-	ctx.fillText(G.deathWhy === "spike" ? "Keep away from the wall spikes" : "Let go sooner — the tide follows you down", W / 2, H * 0.378);
+	ctx.fillText(G.deathWhy === "spike"
+		? (hardOn() ? "Mines, saws and falling spikes — let go sooner" : "Keep away from the wall spikes")
+		: "Let go sooner — the tide follows you down", W / 2, H * 0.378);
 	ctx.globalAlpha = 1;
 	ctx.fillStyle = PAL.ink; font(140, 800);
 	ctx.fillText(String(G.height), W / 2, H * 0.47);
