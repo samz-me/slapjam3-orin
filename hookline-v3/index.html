@@ -238,7 +238,7 @@ function saveBest(v) { try { localStorage.setItem("hookline.best", String(v)); }
 /* ---------------- local run log: this device only, no network ---------------- */
 var Stats = {
 	KEY: "hook.runs.v1", MAX: 500,
-	runs: [], cur: null, open: false, clearArmed: 0,
+	runs: [], cur: null, open: false, toastUntil: 0,
 	load: function () {
 		try {
 			var raw = localStorage.getItem(this.KEY);
@@ -294,10 +294,10 @@ var Stats = {
 		d.medianMs = median(ms.slice(-20));
 		return d;
 	},
-	clear: function () { this.runs = []; this.clearArmed = 0; this.save(); this.publish(); },
+	clear: function () { this.runs = []; this.save(); this.publish(); this.toastUntil = nowMs() + 1600; },
 	toggle: function (on) {
 		this.open = on == null ? !this.open : !!on;
-		this.clearArmed = 0;
+		this.toastUntil = 0;
 		this.publish();
 	}
 };
@@ -1334,7 +1334,7 @@ function drawMenu() {
 
 
 /* ---------------- run log screen ---------------- */
-const STATS_CLEAR = { x: 68, y: 1088, w: 584, h: 76 };
+const STATS_CLEAR = { x: 392, y: 1116, w: 260, h: 88 };
 function inStatsClear(x, y) {
 	return x >= STATS_CLEAR.x && x <= STATS_CLEAR.x + STATS_CLEAR.w && y >= STATS_CLEAR.y && y <= STATS_CLEAR.y + STATS_CLEAR.h;
 }
@@ -1376,14 +1376,18 @@ function drawStats() {
 		if (y > STATS_CLEAR.y - 40) break;
 	}
 
+	/* small, deliberate button: one tap clears, everything else closes the screen */
 	var cb = STATS_CLEAR;
-	ctx.strokeStyle = Stats.clearArmed ? PAL.weak : PAL.faint; ctx.lineWidth = 2;
-	ctx.strokeRect(cb.x, cb.y, cb.w, cb.h);
-	ctx.textAlign = 'center'; font(26, 800);
-	ctx.fillStyle = Stats.clearArmed ? PAL.weak : PAL.dim;
-	ctx.fillText(Stats.clearArmed ? 'TAP AGAIN TO CLEAR' : 'CLEAR DATA', cb.x + cb.w / 2, cb.y + cb.h / 2 + 9);
+	ctx.fillStyle = "rgba(255,95,142,0.10)"; ctx.fillRect(cb.x, cb.y, cb.w, cb.h);
+	ctx.strokeStyle = PAL.weak; ctx.lineWidth = 2; ctx.strokeRect(cb.x, cb.y, cb.w, cb.h);
+	ctx.textAlign = 'center'; font(24, 800); ctx.fillStyle = PAL.weak;
+	ctx.fillText('CLEAR DATA', cb.x + cb.w / 2, cb.y + cb.h / 2 + 8);
 	ctx.fillStyle = PAL.dim; font(22, 600);
-	ctx.fillText('tap anywhere else to close', W / 2, H - 44);
+	ctx.fillText('tap anywhere else to close', W / 2, H - 46);
+	if (Stats.toastUntil > nowMs()) {
+		ctx.fillStyle = PAL.rope; font(26, 800);
+		ctx.fillText('RUN LOG CLEARED', W / 2, cb.y - 26);
+	}
 	ctx.restore();
 }
 
@@ -1762,11 +1766,9 @@ class Hookline extends Phaser.Scene {
 			if (x < 0 || x > W || y < 0 || y > H || (pointer.event.type === 'mousedown' && pointer.button !== 0)) return;
 			dbg.world = { x: Math.round(x), y: Math.round(y) };
 			if (Stats.open) {
-				if (inStatsClear(x, y)) {
-					if (Stats.clearArmed) { Stats.clear(); Snd.blip(300, .18, 'square', .16, 120, 'statsClear'); }
-					else { Stats.clearArmed = 1; Snd.ui(); setTimeout(() => { Stats.clearArmed = 0; }, 2500); }
-					return;
-				}
+				/* маленькая кнопка — единственное место, которое что-то делает с данными;
+				   любой другой тап только закрывает экран */
+				if (inStatsClear(x, y)) { Stats.clear(); Snd.blip(300, .18, 'square', .16, 120, 'statsClear'); return; }
 				Stats.toggle(false); Snd.ui(); return;
 			}
 			if (G.scene === 'menu' && x < 210 && y < 150) { Audio_init(); Stats.toggle(true); Snd.ui(); return; }
