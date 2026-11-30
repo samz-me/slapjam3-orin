@@ -1366,7 +1366,7 @@ function drawStats() {
 	y += 26;
 	ctx.textAlign = 'left'; font(25, 800); ctx.fillStyle = PAL.ink;
 	ctx.fillText('LAST RUNS', L, y); y += 42;
-	if (!d.last.length) { ctx.fillStyle = PAL.faint; font(25, 600); ctx.fillText('no runs yet', L, y); }
+	if (!d.last.length) { ctx.fillStyle = PAL.dim; font(25, 600); ctx.fillText('no runs yet', L, y); }
 	for (var i = 0; i < d.last.length; i++) {
 		var r = d.last[i];
 		var res = r.r === 'finish' ? 'finished' : (r.r === 'abandon' ? 'left' : (r.c || 'dead'));
@@ -1382,7 +1382,7 @@ function drawStats() {
 	ctx.textAlign = 'center'; font(26, 800);
 	ctx.fillStyle = Stats.clearArmed ? PAL.weak : PAL.dim;
 	ctx.fillText(Stats.clearArmed ? 'TAP AGAIN TO CLEAR' : 'CLEAR DATA', cb.x + cb.w / 2, cb.y + cb.h / 2 + 9);
-	ctx.fillStyle = PAL.faint; font(21, 600);
+	ctx.fillStyle = PAL.dim; font(22, 600);
 	ctx.fillText('tap anywhere else to close', W / 2, H - 44);
 	ctx.restore();
 }
